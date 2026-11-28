@@ -80,14 +80,12 @@ async function handleUpdate(update, env) {
     }
 }
 
-// /start title_movies_42 открывает публичную карточку после входа в Mini App.
+// /start film_42, /start u_handle или /start view_top100 — сразу открыть фильм, коллекцию или раздел
 function appUrlFor(env, payload) {
     const base = appUrl(env);
     const film = payload && payload.match(/^film_(\d+)$/);
-    const title = payload && payload.match(/^title_(movies|series|cartoons)_([1-9]\d{0,18})$/);
     const user = payload && payload.match(/^u_([a-z0-9_]{3,32})$/i);
     const view = payload && payload.match(/^view_([a-z0-9]+)$/);
-    if (title) return `${base}?film=${title[2]}&film_type=${title[1]}`;
     if (film) return `${base}?film=${film[1]}`;
     if (user) return `${base}?u=${user[1].toLowerCase()}`;
     if (view) return `${base}?view=${view[1]}`;
@@ -96,7 +94,7 @@ function appUrlFor(env, payload) {
 
 async function sendWelcome(env, chatId, from, payload) {
     const name = escapeHtml(from?.first_name || 'друг');
-    const shared = /^(film|title|u)_/.test(payload || '');
+    const shared = /^(film|u)_/.test(payload || '');
     const caption = shared
         ? `Привет, ${name}! 👋\n\nТобой поделились находкой из коллекции фильмов. Жми кнопку ниже, чтобы посмотреть 🍿`
         : `Привет, ${name}! 👋\n\n` +
@@ -201,17 +199,22 @@ function plural(n, one, few, many) {
 const collectionName = (p) => p?.title || (p?.display_name ? `Коллекция ${p.display_name}` : 'Коллекция фильмов');
 
 async function filmPreview(env, id) {
-    const [film] = await supabase(`collection?select=type,title,poster,year,genres,description&id=eq.${id}`);
-    if (!film || !Object.hasOwn(TYPE_NAMES, film.type)) return null;
+    const [film] = await supabase(`collection?select=id,type,title,poster,year,rating,genres,toprank,review,description,owner_id&id=eq.${id}`);
+    if (!film) return null;
+    const [owner] = await supabase(`profiles?select=handle,display_name,title&id=eq.${film.owner_id}`);
+    const rating = film.rating !== null && film.rating !== undefined ? `★ ${film.rating}/10` : '';
     const genres = String(film.genres || '').split(',').map(g => g.trim()).filter(Boolean).slice(0, 3).join(', ');
+    const review = cut(film.review, 200);
     return {
-        title: `${film.title}${film.year ? ` (${film.year})` : ''}`,
-        description: [[TYPE_NAMES[film.type], genres].filter(Boolean).join(' · '), cut(film.description, 200)]
-            .filter(Boolean).join('\n'),
+        title: `${film.title}${film.year ? ` (${film.year})` : ''}${rating ? ` — ${rating}` : ''}`,
+        description: [
+            [TYPE_NAMES[film.type], genres, film.toprank > 0 && film.toprank <= 100 ? `№${film.toprank} в ТОП-100` : ''].filter(Boolean).join(' · '),
+            review ? `«${review}»` : cut(film.description, 200)
+        ].filter(Boolean).join('\n'),
         image: posterUrl(film.poster) || new URL('og-image.png', appUrl(env)).href,
-        siteName: 'MY COLLECTION',
-        url: appUrlFor(env, `title_${film.type}_${id}`),
-        startParam: `title_${film.type}_${id}`
+        siteName: collectionName(owner),
+        url: `${appUrl(env)}?${owner?.handle ? `u=${owner.handle}&` : ''}film=${film.id}`,
+        startParam: `film_${film.id}`
     };
 }
 
@@ -222,7 +225,7 @@ async function collectionPreview(env, handle) {
     const best = rows.slice(0, 3).map(r => r.title).join(', ');
     return {
         title: `🍿 ${collectionName(owner)}`,
-        description: `${rows.length} ${plural(rows.length, 'запись', 'записи', 'записей')}: фильмы, сериалы и мультфильмы с оценками.${best ? ` Лучшее: ${best}.` : ''}`,
+        description: `${rows.length} ${plural(rows.length, 'запись', 'записи', 'записей')}: фильмы, сериалы и мультфильмы с оценками и отзывами.${best ? ` Лучшее: ${best}.` : ''}`,
         image: new URL('og-image.png', appUrl(env)).href,
         siteName: 'MY COLLECTION',
         url: `${appUrl(env)}?u=${owner.handle}`,

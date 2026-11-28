@@ -1,7 +1,7 @@
 // Edge Function «telegram»: вход из Telegram Mini App и карточки для «Поделиться».
 //
 // POST { action: 'auth',  initData }          → сессия Supabase + профиль
-// POST { action: 'prepare-film-share', initData, filmId, filmType, options, media, fingerprint } → подготовленное сообщение
+// POST { action: 'share', initData, filmId }  → id подготовленного сообщения для Telegram.WebApp.shareMessage
 //
 // Подлинность пользователя проверяется подписью initData (HMAC токеном бота),
 // поэтому проверка JWT у функции выключена.
@@ -10,18 +10,12 @@
 //   TELEGRAM_BOT_TOKEN  — токен от @BotFather (обязательно)
 //   TELEGRAM_APP_URL    — прямая ссылка на Mini App вида https://t.me/<бот>/<app> (необязательно;
 //                         без неё кнопки ведут на https://t.me/<бот>?start=…)
-//   APP_SITE_URL        — публичный адрес сайта (по умолчанию GitHub Pages проекта)
 // SUPABASE_URL, SUPABASE_ANON_KEY и SUPABASE_SERVICE_ROLE_KEY Supabase задаёт сам.
 
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import {
-    FILM_TYPES, TEXT_MESSAGE_LIMIT, filmRecommendation, filmShareUrl, shareFingerprint,
-    telegramPosterUrl, validFilmId
-} from './film-share.mjs';
 
 const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
 const APP_URL = (Deno.env.get('TELEGRAM_APP_URL') ?? '').replace(/\/+$/, '');
-const SITE_URL = Deno.env.get('APP_SITE_URL') ?? 'https://h0usehome.github.io/top_films_by_me/';
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -36,10 +30,10 @@ const CORS = {
 };
 
 const json = (body: unknown, status = 200) =>
-    new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' } });
+    new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json' } });
 
 class HttpError extends Error {
-    constructor(public status: number, message: string, public code?: string) { super(message); }
+    constructor(public status: number, message: string) { super(message); }
 }
 
 Deno.serve(async (req) => {
@@ -51,11 +45,12 @@ Deno.serve(async (req) => {
         const tgUser = await verifyInitData(String(body.initData ?? ''));
 
         if (body.action === 'auth') return json(await auth(tgUser));
-        if (body.action === 'prepare-film-share') return json(await prepareShare(tgUser, body));
+        if (body.action === 'share') return json(await prepareShare(tgUser, Number(body.filmId)));
         throw new HttpError(400, 'Неизвестное действие');
     } catch (err) {
-        if (err instanceof HttpError) return json({ error: err.message, code: err.code }, err.status);
-        return json({ error: 'Не удалось выполнить запрос' }, 500);
+        const status = err instanceof HttpError ? err.status : 500;
+        console.error(err);
+        return json({ error: err instanceof Error ? err.message : String(err) }, status);
     }
 });
 
@@ -64,7 +59,7 @@ Deno.serve(async (req) => {
 
 type TgUser = { id: number; first_name?: string; last_name?: string; username?: string; photo_url?: string };
 
-async function hmac(key: BufferSource, data: string) {
+async function hmac(key: ArrayBuffer | Uint8Array, data: string) {
     const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     return crypto.subtle.sign('HMAC', k, new TextEncoder().encode(data));
 }
@@ -82,11 +77,10 @@ async function verifyInitData(initData: string): Promise<TgUser> {
     if (toHex(await hmac(secret, checkString)) !== hash) throw new HttpError(401, 'Неверная подпись Telegram');
 
     const authDate = Number(params.get('auth_date'));
-    const age = Date.now() / 1000 - authDate;
-    if (!Number.isInteger(authDate) || age < -60 || age > INIT_DATA_TTL) throw new HttpError(401, 'Сессия Telegram устарела, перезапустите приложение');
+    if (!authDate || Date.now() / 1000 - authDate > INIT_DATA_TTL) throw new HttpError(401, 'Сессия Telegram устарела, перезапустите приложение');
 
     const user = JSON.parse(params.get('user') || 'null');
-    if (!Number.isSafeInteger(user?.id) || user.id <= 0) throw new HttpError(401, 'Нет данных пользователя');
+    if (!user?.id) throw new HttpError(401, 'Нет данных пользователя');
     return user;
 }
 
@@ -159,116 +153,85 @@ async function appLink() {
     return { base: `https://t.me/${botUsername}`, param: 'start' };
 }
 
+async function startLink(payload: string) {
+    const { base, param } = await appLink();
+    return `${base}?${param}=${encodeURIComponent(payload)}`;
+}
+
 // ---------- Поделиться ----------
 
-type ShareOptions = { rating: boolean; review: boolean; recommend: boolean; spoiler: boolean; textLimit?: number };
+const TYPE_NAMES: Record<string, string> = { movies: 'Фильм', series: 'Сериал', cartoons: 'Мультфильм' };
+const TYPE_EMOJI: Record<string, string> = { movies: '🎬', series: '📺', cartoons: '🧸' };
 
-function shareOptions(raw: unknown): ShareOptions {
-    if (!raw || typeof raw !== 'object') throw new HttpError(400, 'Не указаны параметры рекомендации');
-    const { rating, review, recommend, spoiler, textLimit } = raw as ShareOptions;
-    if (typeof rating !== 'boolean' || typeof review !== 'boolean'
-        || typeof recommend !== 'boolean' || typeof spoiler !== 'boolean'
-        || (textLimit !== undefined && (!Number.isInteger(textLimit) || textLimit < 1 || textLimit > TEXT_MESSAGE_LIMIT))) {
-        throw new HttpError(400, 'Неверные параметры рекомендации');
-    }
-    return { rating, review, recommend, spoiler, textLimit };
+const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function cut(text: string, max: number) {
+    const clean = text.replace(/\[img\].*?\[\/img\]/gi, '').replace(/\s+/g, ' ').trim();
+    return clean.length > max ? clean.slice(0, max).replace(/\s+\S*$/, '') + '…' : clean;
 }
 
-async function reachablePhoto(poster: string) {
-    const url = telegramPosterUrl(poster);
-    if (!url) return '';
-    try {
-        const res = await fetch(url, {
-            method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(4000),
-            headers: { accept: 'image/jpeg' }
-        });
-        const size = Number(res.headers.get('content-length'));
-        return res.ok && res.headers.get('content-type')?.split(';')[0] === 'image/jpeg' && size <= 5_000_000 ? url : '';
-    } catch {
-        return '';
-    }
+// Постеры TMDB уменьшаем до разумного размера, ссылки Google Drive делаем прямыми
+function posterUrl(url: string | null, size: 'w500' | 'w185') {
+    const src = String(url || '').trim();
+    const drive = src.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([\w-]+)/);
+    if (drive) return `https://lh3.googleusercontent.com/d/${drive[1]}`;
+    if (/image\.tmdb\.org\/t\/p\//.test(src)) return src.replace(/\/t\/p\/[^/]+\//, `/t/p/${size}/`);
+    return src;
 }
 
-async function prepareShare(tg: TgUser, body: Record<string, unknown>) {
-    const { filmId, filmType, media, fingerprint } = body;
-    if (typeof filmId !== 'string' || !validFilmId(filmId) || typeof filmType !== 'string' || !FILM_TYPES.includes(filmType)) {
-        throw new HttpError(400, 'Не указан фильм');
-    }
-    if ((media !== 'photo' && media !== 'text') || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
-        throw new HttpError(400, 'Откройте предпросмотр рекомендации заново');
-    }
-    const options = shareOptions(body.options);
-
-    const { data: profile, error: profileError } = await admin.from('profiles').select('id').eq('tg_id', tg.id).maybeSingle();
-    if (profileError) throw new HttpError(500, 'Не удалось проверить аккаунт');
-    if (!profile) throw new HttpError(401, 'Войдите в MyCollection через Telegram');
-
-    const { data: allowed, error: limitError } = await admin.rpc('claim_telegram_share', { account_id: profile.id });
-    if (limitError) throw new HttpError(500, 'Не удалось подготовить сообщение');
-    if (!allowed) throw new HttpError(429, 'Слишком много запросов. Попробуйте через минуту', 'rate_limited');
-
-    const { data: film, error: filmError } = await admin.from('collection')
-        .select('type,title,poster,year,genres,description,tmdb_type')
-        .eq('id', filmId).eq('type', filmType).maybeSingle();
-    if (filmError) throw new HttpError(500, 'Не удалось загрузить фильм');
+async function prepareShare(tg: TgUser, filmId: number) {
+    if (!Number.isFinite(filmId)) throw new HttpError(400, 'Не указан фильм');
+    const { data: film } = await admin.from('collection')
+        .select('id, type, title, poster, year, rating, genres, toprank, review, description, owner_id')
+        .eq('id', filmId).maybeSingle();
     if (!film) throw new HttpError(404, 'Фильм не найден');
+    const { data: owner } = await admin.from('profiles').select('handle, display_name, title').eq('id', film.owner_id).maybeSingle();
 
-    let personal = null;
-    if (options.rating || options.review) {
-        const { data, error } = await admin.from('collection').select('rating,review')
-            .eq('id', filmId).eq('type', filmType).eq('owner_id', profile.id).maybeSingle();
-        if (error) throw new HttpError(500, 'Не удалось загрузить данные вашей коллекции');
-        personal = data;
-    }
-    const siteUrl = new URL(SITE_URL);
-    if (siteUrl.protocol !== 'https:') throw new HttpError(500, 'Неверный публичный адрес MyCollection');
-    const link = filmShareUrl(siteUrl, filmType, filmId);
-    const recommendation = filmRecommendation({ ...film, ...personal }, options, link, {
-        formatted: true, photo: media === 'photo'
-    });
-    if (recommendation.length > recommendation.limit) throw new HttpError(422, 'Сократите текст в предпросмотре', 'too_long');
-    if (await shareFingerprint(recommendation) !== fingerprint) {
-        throw new HttpError(409, 'Данные карточки изменились. Откройте предпросмотр заново', 'share_changed');
-    }
+    const meta = [
+        film.rating !== null && film.rating !== undefined ? `⭐ <b>${esc(film.rating)}/10</b>` : '',
+        esc(TYPE_NAMES[film.type] || ''),
+        esc(String(film.genres || '').split(',').map((g: string) => g.trim()).filter(Boolean).slice(0, 3).join(', '))
+    ].filter(Boolean).join(' · ');
 
-    const photo = media === 'photo' ? await reachablePhoto(recommendation.poster) : '';
-    const photoError = () => new HttpError(422, 'Не удалось прикрепить постер', 'poster_unavailable');
-    if (media === 'photo' && !photo) throw photoError();
-    const id = crypto.randomUUID();
+    const review = cut(film.review || '', 280);
+    const about = review ? '' : cut(film.description || '', 200);
+    const collection = owner?.title || (owner?.display_name ? `Коллекция ${owner.display_name}` : 'Моя коллекция');
+
+    const caption = [
+        `${TYPE_EMOJI[film.type] || '🎬'} <b>${esc(film.title)}</b>${film.year ? ` (${esc(film.year)})` : ''}`,
+        meta,
+        film.toprank > 0 && film.toprank <= 100 ? `🏆 №${film.toprank} в ТОП-100` : '',
+        review ? `\n<blockquote expandable>💬 ${esc(review)}</blockquote>` : about ? `\n<i>${esc(about)}</i>` : '',
+        `\n🍿 ${esc(collection)}`
+    ].filter(Boolean).join('\n');
+
+    const button = { text: '🍿 Открыть карточку', url: await startLink(`film_${film.id}`) };
+    const keyboard = { inline_keyboard: [[button]] };
+    const photo = posterUrl(film.poster, 'w500');
+
     const result = photo
         ? {
-            type: 'photo', id, photo_url: photo, thumbnail_url: photo,
-            caption: recommendation.message, caption_entities: recommendation.entities
+            type: 'photo', id: `film_${film.id}`,
+            photo_url: photo, thumbnail_url: posterUrl(film.poster, 'w185'),
+            title: film.title, caption, parse_mode: 'HTML', reply_markup: keyboard
         }
         : {
-            type: 'article', id, title: recommendation.title,
-            input_message_content: {
-                message_text: recommendation.message, entities: recommendation.entities,
-                link_preview_options: { is_disabled: true }
-            }
+            type: 'article', id: `film_${film.id}`, title: film.title,
+            input_message_content: { message_text: caption, parse_mode: 'HTML' }, reply_markup: keyboard
         };
-    try {
-        const prepared = await tgApi('savePreparedInlineMessage', {
-            user_id: tg.id, result,
-            allow_user_chats: true, allow_bot_chats: true, allow_group_chats: true, allow_channel_chats: true
-        });
-        return { id: prepared.id, expiration_date: prepared.expiration_date };
-    } catch (err) {
-        if (photo && err instanceof HttpError && err.code === 'telegram_photo') throw photoError();
-        throw err;
-    }
+
+    const prepared = await tgApi('savePreparedInlineMessage', {
+        user_id: tg.id, result,
+        allow_user_chats: true, allow_bot_chats: true, allow_group_chats: true, allow_channel_chats: true
+    });
+    return { id: prepared.id, link: button.url };
 }
 
 async function tgApi(method: string, body: unknown) {
     const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(12000)
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
     });
     const data = await res.json();
-    if (!data.ok) {
-        if (data.error_code === 429) throw new HttpError(429, 'Telegram просит повторить попытку позже', 'rate_limited');
-        const photo = /photo|image|web ?page|http url|wrong file/i.test(String(data.description ?? ''));
-        throw new HttpError(502, 'Telegram не смог подготовить сообщение', photo ? 'telegram_photo' : 'telegram_error');
-    }
+    if (!data.ok) throw new HttpError(502, `Telegram ${method}: ${data.description}`);
     return data.result;
 }

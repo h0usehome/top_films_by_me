@@ -14,8 +14,6 @@ const COLLECTIONS = [
 ];
 // Описание и отзыв — самые тяжёлые поля, их грузим при открытии карточки
 const LIST_FIELDS = 'id,type,title,poster,year,rating,genres,toprank,customlists,created_at,rewatch,trailer,tmdb_id,tmdb_type';
-const COLLECTION_RETURN_FIELDS = LIST_FIELDS + ',description';
-const PUBLIC_FILM_FIELDS = 'id,type,title,poster,year,genres,trailer,tmdb_id,tmdb_type,description';
 const PROFILE_FIELDS = 'id,handle,display_name,title,avatar_url';
 const WATCH_TYPES = { all: 'Все', movies: 'Фильмы', series: 'Сериалы', cartoons: 'Мультфильмы' };
 const BOOKMARK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>';
@@ -25,11 +23,9 @@ const LONG_PRESS_MS = 450;
 let items = [];
 let owner = null;        // чью коллекцию смотрим
 let me = null;           // кто вошёл (Telegram или email владельца)
-let state = { view: 'main', list: null, q: '', genre: 'all', sort: 'default', film: null, filmType: null, u: null };
+let state = { view: 'main', list: null, q: '', genre: 'all', sort: 'default', film: null, u: null };
 let lastFocus = null;
 let loadToken = 0;
-let publicFilm = null;
-let filmModalToken = 0;
 
 const $ = (id) => document.getElementById(id);
 const isTg = () => document.documentElement.classList.contains('tg');
@@ -46,10 +42,7 @@ async function api(path, options = {}) {
             ...(options.body ? { 'content-type': 'application/json', Prefer: 'return=representation' } : {})
         }
     });
-    if (!res.ok) {
-        const error = await res.json().catch(() => null);
-        throw Object.assign(new Error(`Supabase: ${res.status} ${error?.message || res.statusText}`), { code: error?.code });
-    }
+    if (!res.ok) throw new Error(`Supabase: ${res.status} ${await res.text()}`);
     return res.json();
 }
 
@@ -58,33 +51,11 @@ async function fetchProfile(column, value) {
     return row || null;
 }
 
-async function loadOwnFilm(id, fields, ownerId) {
-    const token = await myToken();
-    if (!token) throw new Error('Нужно войти заново');
-    const filmId = encodeURIComponent(id);
-    try {
-        return await api(`rpc/my_collection?select=${fields}&film_id=${filmId}`, { token });
-    } catch (error) {
-        // Пока миграция не применена, действуют прежние права коллекции.
-        if (error.code !== 'PGRST202') throw error;
-        return api(`collection?select=${fields}&id=eq.${filmId}&owner_id=eq.${encodeURIComponent(ownerId)}`, { token });
-    }
-}
-
 async function loadDetails(item) {
     if (item.details) return item.details;
-    item.detailsRequest ||= (async () => {
-        const id = encodeURIComponent(item.id);
-        const own = isMine() && findItem(item.id) === item;
-        const [row] = own
-            ? await loadOwnFilm(item.id, 'description,review', me.id)
-            : await api(`collection?select=description&id=eq.${id}`);
-        if (!row) throw new Error('Фильм не найден');
-        const details = { description: row.description || '', review: row.review || '' };
-        item.details ||= details;
-        return item.details;
-    })().finally(() => { delete item.detailsRequest; });
-    return item.detailsRequest;
+    const [row] = await api(`collection?select=description,review&id=eq.${encodeURIComponent(item.id)}`);
+    item.details = { description: row?.description || '', review: row?.review || '' };
+    return item.details;
 }
 
 // Сессия владельца, вошедшего в админку по email (supabase-js хранит её в localStorage)
@@ -207,7 +178,6 @@ function stateFromUrl(search = location.search) {
     const list = p.get('list');
     const view = list === WANT_LIST ? 'watch' : list ? 'list' : (VIEW_TITLES[p.get('view')] ? p.get('view') : 'main');
     const u = (p.get('u') || '').toLowerCase();
-    const filmType = p.get('film_type');
     return {
         view,
         list: view === 'list' ? list : null,
@@ -216,7 +186,6 @@ function stateFromUrl(search = location.search) {
         genre: p.get('genre') || 'all',
         sort: p.get('sort') || 'default',
         film: p.get('film') || null,
-        filmType: ['movies', 'series', 'cartoons'].includes(filmType) ? filmType : null,
         u: /^[a-z0-9_]{3,32}$/.test(u) ? u : null
     };
 }
@@ -230,10 +199,7 @@ function urlFor(s) {
     if (s.q) p.set('q', s.q);
     if (s.genre !== 'all') p.set('genre', s.genre);
     if (s.sort !== 'default') p.set('sort', s.sort);
-    if (s.film) {
-        p.set('film', s.film);
-        if (s.filmType) p.set('film_type', s.filmType);
-    }
+    if (s.film) p.set('film', s.film);
     const query = p.toString();
     // Внутри Telegram в адресе лежат параметры запуска (#tgWebAppData=…), их не трогаем
     const hash = /tgWebApp/.test(location.hash) ? location.hash : '';
@@ -251,7 +217,6 @@ function viewKey(s) {
 }
 
 function go(next, mode = 'push', historyState = {}) {
-    if (!next.film) next = { ...next, filmType: null };
     const url = urlFor(next);
     if (mode === 'push') history.pushState(historyState, '', url);
     else history.replaceState({ ...history.state, ...historyState }, '', url);
@@ -261,7 +226,6 @@ function go(next, mode = 'push', historyState = {}) {
 function applyState(next) {
     // Другая коллекция — сначала загружаем её
     if (owner && targetHandle(next) !== owner.handle) {
-        closeShareDialog();
         state = { ...next, film: null };
         showSkeleton();
         closeSheet(true);
@@ -277,8 +241,7 @@ function applyState(next) {
         || prev.genre !== next.genre || prev.sort !== next.sort || prev.type !== next.type;
     if (viewChanged || !$('contentGrid').dataset.ready) renderView();
     if (viewKey(prev) !== viewKey(next) && !(isLibrary(prev) && isLibrary(next))) window.scrollTo(0, 0);
-    if (prev.film !== next.film || prev.filmType !== next.filmType
-        || !$('modalOverlay').hidden !== Boolean(next.film)) syncModal();
+    if (prev.film !== next.film || !$('modalOverlay').hidden !== Boolean(next.film)) syncModal();
     notifyChange();
 }
 
@@ -292,13 +255,12 @@ const drawerOpen = () => document.body.classList.contains('drawer-open');
 const sheetOpen = () => $('sheetOverlay').classList.contains('active');
 
 function canGoBack() {
-    return shareDialogOpen() || sheetOpen() || trailerOpen() || Boolean(state.film) || drawerOpen() || state.view !== 'main' || Boolean(state.q);
+    return sheetOpen() || trailerOpen() || Boolean(state.film) || drawerOpen() || state.view !== 'main' || Boolean(state.q);
 }
 
-// Закрываем верхнее окно перед переходом назад.
+// Шаг назад: меню действий → трейлер → карточка → меню → поиск → главная
 function goBack() {
-    if (shareDialogOpen()) closeShareDialog();
-    else if (sheetOpen()) closeSheet();
+    if (sheetOpen()) closeSheet();
     else if (trailerOpen()) closeTrailer();
     else if (state.film) closeFilm();
     else if (drawerOpen()) closeDrawer();
@@ -321,7 +283,6 @@ function navigateTo(href, fromDrawer, personal) {
 }
 
 window.addEventListener('popstate', () => {
-    closeShareDialog();
     hideDrawer();
     closeSheet(true);
     applyState(stateFromUrl());
@@ -520,7 +481,7 @@ function card(item, eager = false) {
     const label = [item.title, item.year].filter(Boolean).join(', ');
     return `
     <article class="card" data-item="${escapeHtml(item.id)}">
-        <a class="card-link" href="${escapeHtml(urlFor({ ...state, film: item.id, filmType: null }))}" data-film="${escapeHtml(item.id)}" aria-label="${escapeHtml(label)}">
+        <a class="card-link" href="${escapeHtml(urlFor({ ...state, film: item.id }))}" data-film="${escapeHtml(item.id)}" aria-label="${escapeHtml(label)}">
             ${posterImg(item.poster, { alt: '', lazy: !eager })}
             <div class="card-caption">
                 <div class="card-title">${escapeHtml(item.title)}</div>
@@ -539,7 +500,7 @@ function topRow(item, rank) {
     const medal = rank === 1 ? 'gold' : rank === 2 ? 'silver' : rank === 3 ? 'bronze' : '';
     return `
     <article class="top-row" data-item="${escapeHtml(item.id)}">
-        <a class="top-link" href="${escapeHtml(urlFor({ ...state, film: item.id, filmType: null }))}" data-film="${escapeHtml(item.id)}">
+        <a class="top-link" href="${escapeHtml(urlFor({ ...state, film: item.id }))}" data-film="${escapeHtml(item.id)}">
             <span class="top-rank ${medal}">${rank || ''}</span>
             ${posterImg(item.poster, { size: 'small', cls: 'top-poster' })}
             <span class="top-info">
@@ -789,25 +750,19 @@ const findItem = (id) => items.find(i => String(i.id) === String(id));
 
 function openFilm(id) {
     lastFocus = document.activeElement;
-    go({ ...state, film: String(id), filmType: null }, 'push', { film: true });
+    go({ ...state, film: String(id) }, 'push', { film: true });
 }
 
 function closeFilm() {
-    if (!owner && state.filmType) {
-        location.replace(urlFor({ ...state, film: null, filmType: null }));
-        return;
-    }
     if (history.state && history.state.film) history.back();
     else go({ ...state, film: null }, 'replace', { film: false });
 }
 
-async function syncModal() {
+function syncModal() {
     const overlay = $('modalOverlay');
-    const token = ++filmModalToken;
-    const { film, filmType } = state;
-    closeShareDialog();
-    publicFilm = null;
-    if (!film) {
+    const item = state.film && findItem(state.film);
+
+    if (!item) {
         if (overlay.hidden) return;
         overlay.classList.remove('active');
         setTimeout(() => { if (!state.film) overlay.hidden = true; }, 200);
@@ -817,43 +772,20 @@ async function syncModal() {
         return;
     }
 
-    const body = $('modalBody');
-    body.innerHTML = filmType ? '<p id="filmTitle" class="film-empty muted" role="status">Загрузка карточки…</p>' : '';
+    document.title = `${item.title} — ${collectionTitle()}`;
+    $('modalBody').innerHTML = filmHtml(item);
+    loadFilmBackdrop(item);
+    fillSimilar(item);
     overlay.hidden = false;
     lockScroll();
     $('modalContent').scrollTop = 0;
-    requestAnimationFrame(() => { if (token === filmModalToken) overlay.classList.add('active'); });
+    requestAnimationFrame(() => overlay.classList.add('active'));
     overlay.querySelector('.modal-close').focus({ preventScroll: true });
-
-    let item = findItem(film);
-    if (filmType) {
-        try {
-            const { validFilmId } = await shareFormat;
-            const [row] = validFilmId(film)
-                ? await api(`collection?select=${PUBLIC_FILM_FIELDS}&id=eq.${film}&type=eq.${filmType}`)
-                : [];
-            if (token !== filmModalToken) return;
-            item = row ? { ...row, id: film, publicCard: true, details: { description: row.description || '', review: '' } } : null;
-            publicFilm = item;
-        } catch {
-            if (token === filmModalToken) body.innerHTML = filmUnavailableHtml('Не удалось загрузить карточку');
-            return;
-        }
-    }
-    if (!item) {
-        body.innerHTML = filmUnavailableHtml('Фильм недоступен');
-        return;
-    }
-
-    document.title = filmType ? `${item.title} — MyCollection` : `${item.title} — ${collectionTitle()}`;
-    body.innerHTML = filmHtml(item);
-    loadFilmBackdrop(item);
-    fillSimilar(item);
 
     if (!item.details) {
         loadDetails(item)
             .then(() => {
-                if (token !== filmModalToken) return;
+                if (String(state.film) !== String(item.id)) return;
                 $('filmText').innerHTML = filmTextHtml(item.details);
                 const review = $('modalBody').querySelector('[data-review-edit]');
                 if (review) {
@@ -861,29 +793,14 @@ async function syncModal() {
                     review.textContent = item.details.review ? 'Изменить отзыв' : 'Написать отзыв';
                 }
             })
-            .catch(() => { if (token === filmModalToken) $('filmText').innerHTML = '<p class="muted">Не удалось загрузить описание.</p>'; });
+            .catch(() => { if (String(state.film) === String(item.id)) $('filmText').innerHTML = '<p class="muted">Не удалось загрузить описание.</p>'; });
     }
-}
-
-function filmUnavailableHtml(title) {
-    return `<div class="film-empty"><h2 id="filmTitle">${title}</h2>
-        <button type="button" class="btn-ghost" data-action="close-film">Вернуться к коллекции</button></div>`;
-}
-
-function publicFilmCollectionAction(item) {
-    if (!item.tmdb_id) return '';
-    if (isMine()) return '<button type="button" class="btn-ghost" data-public-film-pick>В мою коллекцию</button>';
-    if (!me && TG_BOT_URL && !isTg()) {
-        const url = `${TG_BOT_URL}?start=title_${item.type}_${item.id}`;
-        return `<a class="btn-ghost" href="${escapeHtml(url)}">Войти, чтобы добавить</a>`;
-    }
-    return '';
 }
 
 function filmHtml(item) {
     const id = escapeHtml(item.id);
     const saved = inWantList(item);
-    const mine = !item.publicCard && isMine();
+    const mine = isMine();
     const tags = [
         `<span class="tag tag-type">${typeName(item.type)}</span>`,
         item.year ? `<span class="tag">${escapeHtml(item.year)}</span>` : '',
@@ -900,7 +817,6 @@ function filmHtml(item) {
             <div class="film-actions">
                 ${item.trailer ? `<button type="button" class="btn-trailer" data-trailer="${escapeHtml(item.trailer)}">▶ Трейлер</button>` : ''}
                 ${mine ? `<button type="button" class="btn-ghost film-bookmark${saved ? ' is-saved' : ''}" data-watch-item="${id}" aria-pressed="${saved}">${BOOKMARK_ICON}${saved ? 'В списке' : 'Хочу посмотреть'}</button>` : ''}
-                ${item.publicCard ? publicFilmCollectionAction(item) : ''}
                 <button type="button" class="btn-ghost film-share" data-share="${id}" aria-label="Поделиться">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg><span>Поделиться</span>
                 </button>
@@ -957,22 +873,19 @@ async function saveFilmPatch(item, patch, message, control, watchLink = false) {
     try {
         const token = await myToken();
         if (!token) throw new Error('Нужно войти заново');
-        const [row] = await api(`collection?select=${COLLECTION_RETURN_FIELDS}&id=eq.${encodeURIComponent(item.id)}&owner_id=eq.${encodeURIComponent(ownerId)}`, {
+        const [row] = await api(`collection?id=eq.${encodeURIComponent(item.id)}&owner_id=eq.${encodeURIComponent(ownerId)}`, {
             method: 'PATCH', token, body: JSON.stringify(patch)
         });
         if (!row) throw new Error('Запись не найдена');
         if (owner?.id !== ownerId || findItem(item.id) !== item) return;
-        Object.assign(item, row);
-        if (item.details || Object.hasOwn(patch, 'review')) {
-            item.details = { description: row.description || '', review: patch.review ?? item.details?.review ?? '' };
-        }
+        Object.assign(item, row, { details: { description: row.description || '', review: row.review || '' } });
         if (!Object.hasOwn(patch, 'review')) {
             onItemsChanged();
             if (!control?.matches('[data-quick-watch]') && state.view !== 'discover' && !$('dcGrid')) renderView();
             else if (control?.matches('[data-quick-watch]')) refreshCards(control.dataset.quickWatch);
             else if (item.tmdb_id) refreshCards(`${item.tmdb_type || (item.type === 'series' ? 'tv' : 'movie')}:${item.tmdb_id}`);
         }
-        if (!state.filmType && String(state.film) === String(item.id)) {
+        if (String(state.film) === String(item.id)) {
             const scroll = $('modalContent').scrollTop;
             $('modalBody').innerHTML = filmHtml(item);
             loadFilmBackdrop(item);
@@ -1028,6 +941,15 @@ async function tgAppLink(payload) {
     return `${session.app_link.base}?${session.app_link.param}=${encodeURIComponent(payload)}`;
 }
 
+async function filmLink(item) {
+    if (isTg()) {
+        const link = await tgAppLink(`film_${item.id}`);
+        if (link) return link;
+    }
+    if (SHARE_BASE) return `${SHARE_BASE.replace(/\/+$/, '')}/f/${item.id}`;
+    return absoluteUrl({ ...stateFromUrl(''), u: owner?.handle, film: item.id });
+}
+
 async function collectionLink() {
     if (isTg()) {
         const link = await tgAppLink(`u_${owner.handle}`);
@@ -1035,6 +957,27 @@ async function collectionLink() {
     }
     if (SHARE_BASE) return `${SHARE_BASE.replace(/\/+$/, '')}/c/${owner.handle}`;
     return absoluteUrl({ ...stateFromUrl(''), u: owner.handle });
+}
+
+function filmShareText(item) {
+    const head = `${item.type === 'series' ? '📺' : item.type === 'cartoons' ? '🧸' : '🎬'} ${item.title}${item.year ? ` (${item.year})` : ''}`;
+    const rating = item.rating !== null && item.rating !== '' ? ` — ⭐ ${item.rating}/10` : '';
+    return head + rating;
+}
+
+// Telegram: сообщение с постером и кнопкой (shareMessage), иначе — системное «Поделиться» или копирование
+async function shareFilm(item) {
+    const tg = window.tgApp;
+    if (tg && tg.isVersionAtLeast('8.0')) {
+        try {
+            const prepared = await window.tgPrepareShare(item.id);
+            tg.shareMessage(prepared.id);
+            return;
+        } catch (err) {
+            console.warn('shareMessage недоступен:', err);
+        }
+    }
+    await shareLink(await filmLink(item), filmShareText(item), item.title);
 }
 
 async function shareCollection() {
@@ -1056,28 +999,20 @@ async function shareLink(url, text, title) {
     await copyText(url);
 }
 
-async function copyText(text, announce = true) {
+async function copyText(text) {
     try {
         await navigator.clipboard.writeText(text);
     } catch {
         const area = document.createElement('textarea');
-        const focus = document.activeElement;
         area.value = text;
         area.style.cssText = 'position:fixed;opacity:0';
-        (document.querySelector('dialog[open]') || document.body).appendChild(area);
+        document.body.appendChild(area);
         area.select();
-        let copied = false;
-        try { copied = document.execCommand('copy'); } catch { /* буфер обмена недоступен */ }
+        document.execCommand('copy');
         area.remove();
-        focus?.focus({ preventScroll: true });
-        if (!copied) {
-            if (announce) toast('Не удалось скопировать ссылку');
-            return false;
-        }
     }
     window.tgApp?.HapticFeedback?.notificationOccurred('success');
-    if (announce) toast('Ссылка скопирована');
-    return true;
+    toast('Ссылка скопирована');
 }
 
 let toastTimer;
@@ -1154,11 +1089,11 @@ function closeSheet(instant = false) {
 
 async function sheetAction(action) {
     const item = sheetItem;
-    closeSheet(action === 'share');
+    closeSheet();
     if (!item) return;
     switch (action) {
-        case 'share': openShareDialog(item); break;
-        case 'copy': await copyText(await shareFilmLink(item)); break;
+        case 'share': await shareFilm(item); break;
+        case 'copy': await copyText(await filmLink(item)); break;
         case 'trailer': openTrailer(item.trailer); break;
         case 'open': openFilm(item.id); break;
         case 'edit': location.href = editUrl(item); break;
@@ -1311,21 +1246,8 @@ document.addEventListener('click', (e) => {
         return;
     }
 
-    if (e.target.closest('[data-public-film-pick]') && publicFilm && isMine()) {
-        const item = publicFilm;
-        const mt = item.tmdb_type || (item.type === 'series' ? 'tv' : 'movie');
-        openPickSheet({
-            key: `${mt}:${item.tmdb_id}`, id: item.tmdb_id, mt, title: item.title, year: item.year,
-            poster: item.poster, overview: item.description, cartoon: item.type === 'cartoons'
-        });
-        return;
-    }
     const share = e.target.closest('[data-share]');
-    if (share) {
-        const item = publicFilm || findItem(share.dataset.share);
-        if (item) openShareDialog(item);
-        return;
-    }
+    if (share) { const item = findItem(share.dataset.share); if (item) shareFilm(item); return; }
 
     const modified = e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0;
 
@@ -1378,9 +1300,7 @@ $('trailerOverlay').addEventListener('click', (e) => { if (e.target === e.curren
 $('sheetOverlay').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSheet(); });
 
 document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (shareDialogOpen()) e.preventDefault();
-    goBack();
+    if (e.key === 'Escape') goBack();
 });
 
 let searchTimer;
@@ -1419,16 +1339,10 @@ async function init() {
     me = isTg() ? (window.tgCachedProfile || null) : null;
     const mePromise = resolveMe();
     if (!me) me = await mePromise;
-    if (start.filmType && !me) {
-        state = start;
-        syncModal();
-        notifyChange();
-        return;
-    }
 
     try {
         // Ссылка на фильм без ?u= — находим, чей он
-        if (start.film && !start.filmType && !start.u) {
+        if (start.film && !start.u) {
             const [row] = await api(`collection?select=owner_id&id=eq.${encodeURIComponent(start.film)}`);
             if (row && row.owner_id !== me?.id) {
                 const p = await fetchProfile('id', row.owner_id);
@@ -1441,11 +1355,6 @@ async function init() {
         await switchCollection(targetHandle(start));
     } catch (err) {
         showLoadError(err);
-        if (start.filmType) {
-            state = start;
-            syncModal();
-            notifyChange();
-        }
         return;
     }
     state = { ...start, film: null };
@@ -1457,11 +1366,7 @@ async function init() {
         const changed = (fresh?.id || null) !== (me?.id || null);
         me = fresh;
         renderOwner();
-        if (changed) {
-            $('contentGrid').dataset.ready = '';
-            applyState({ ...state });
-            if (publicFilm) syncModal();
-        }
+        if (changed) { $('contentGrid').dataset.ready = ''; applyState({ ...state }); }
         else if (state.view === 'account') renderView();
     });
 }
@@ -1472,12 +1377,10 @@ function applyStartParam() {
     const param = new URLSearchParams(location.hash.slice(1)).get('tgWebAppStartParam');
     if (!param || location.search) return;
     const film = param.match(/^film_(\d+)$/);
-    const shared = param.match(/^title_(movies|series|cartoons)_(\d+)$/);
     const user = param.match(/^u_([a-z0-9_]{3,32})$/i);
     const view = param.match(/^view_(\w+)$/);
     const base = stateFromUrl('');
-    if (shared) history.replaceState(null, '', urlFor({ ...base, film: shared[2], filmType: shared[1] }));
-    else if (film) history.replaceState(null, '', urlFor({ ...base, film: film[1] }));
+    if (film) history.replaceState(null, '', urlFor({ ...base, film: film[1] }));
     else if (user) history.replaceState(null, '', urlFor({ ...base, u: user[1].toLowerCase() }));
     else if (view && VIEW_TITLES[view[1]]) history.replaceState(null, '', urlFor({ ...base, view: view[1] }));
 }
