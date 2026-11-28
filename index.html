@@ -22,15 +22,16 @@
     <link rel="preconnect" href="https://image.tmdb.org">
     <link rel="preconnect" href="https://avatars.mds.yandex.net">
     <meta name="format-detection" content="telephone=no">
-    <link rel="stylesheet" href="style.css?v=taste-cloud-3">
+    <link rel="stylesheet" href="style.css?v=film-share-1">
     <script src="config.js" defer></script>
     <script src="common.js" defer></script>
-    <script src="tg.js" defer></script>
+    <script src="tg.js?v=film-share-1" defer></script>
     <script src="tmdb-helper.js" defer></script>
     <script src="taste-icons.js?v=1" defer></script>
     <script src="tastes.js?v=taste-cloud-3" defer></script>
-    <script src="discover.js?v=discover-review-1" defer></script>
-    <script src="app.js?v=taste-onboarding-1" defer></script>
+    <script src="discover.js?v=film-share-1" defer></script>
+    <script src="share-dialog.js?v=1" defer></script>
+    <script src="app.js?v=film-share-1" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#contentGrid">К содержимому</a>
@@ -134,6 +135,43 @@
             <div id="sheetBody"></div>
         </div>
     </div>
+
+    <dialog class="share-dialog" id="shareDialog" aria-labelledby="shareTitle">
+        <div class="share-panel">
+            <header class="share-header">
+                <h2 id="shareTitle">Поделиться фильмом</h2>
+                <button type="button" class="modal-close" id="shareClose" aria-label="Закрыть предпросмотр" autofocus>&times;</button>
+            </header>
+            <div class="share-scroll" id="shareScroll">
+                <article class="share-preview" aria-label="Предпросмотр сообщения">
+                    <img id="sharePoster" alt="Постер" referrerpolicy="no-referrer" hidden>
+                    <div class="share-text" id="shareText"></div>
+                </article>
+                <fieldset class="share-options" id="shareOptions" aria-label="Настройки рекомендации" hidden>
+                    <label><input type="checkbox" name="rating"> Добавить мою оценку</label>
+                    <label><input type="checkbox" name="review"> Добавить мою рецензию</label>
+                    <label><input type="checkbox" name="recommend"> Рекомендую к просмотру</label>
+                    <label><input type="checkbox" name="spoiler"> Рецензия содержит спойлеры</label>
+                </fieldset>
+            </div>
+            <footer class="share-footer">
+                <p class="share-feedback" id="shareNotice" aria-live="polite"></p>
+                <p class="share-feedback" id="shareStatus" role="status"></p>
+                <div class="share-tools">
+                    <button type="button" class="btn-ghost btn-sm" id="shareShorten" hidden>Сократить для отправки</button>
+                    <button type="button" class="btn-ghost btn-sm" id="shareRetry" hidden>Обновить предпросмотр</button>
+                    <button type="button" class="btn-ghost btn-sm" id="shareFallback" hidden>Перейти к текстовой отправке</button>
+                </div>
+                <div class="share-actions">
+                    <button type="button" class="btn-pill btn-pill-primary" id="shareSend">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.9 3.3c.4-.2.8.1.7.6l-3.5 16.5c-.1.6-.7.8-1.2.5l-5.3-3.9-2.5 2.5c-.3.3-.7.1-.7-.3l.4-5.2 9.4-8.5c.4-.3.1-.5-.3-.2l-11.6 7.3-5-1.6c-.6-.2-.6-.7 0-.9z"/></svg>
+                        Поделиться в Telegram
+                    </button>
+                    <button type="button" class="btn-pill" id="shareCopy">Скопировать ссылку</button>
+                </div>
+            </footer>
+        </div>
+    </dialog>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
