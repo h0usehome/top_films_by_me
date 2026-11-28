@@ -30,6 +30,17 @@ const TASTE_TAGS = [
     { id: 'crime', group: 'genres', label: '🚔 Криминал', genres: [80] },
     { id: 'adventure', group: 'genres', label: '🧭 Приключения', genres: [12] },
 
+    { id: 'romcom', group: 'genres', label: '💞 Ромком', genres: [35, 10749], mt: ['movie'] },
+    { id: 'melodrama', group: 'genres', label: '💌 Мелодрамы', genres: [10749], mt: ['movie'] },
+    { id: 'cartoons', group: 'genres', label: '🧸 Мультфильмы', genres: [16], notLang: 'ja', mt: ['movie', 'tv'] },
+    { id: 'family', group: 'genres', label: '👨‍👩‍👧‍👦 Семейное', genres: [10751], mt: ['movie', 'tv'] },
+    { id: 'historical', group: 'genres', label: '🏛️ Историческое', genres: [36], mt: ['movie'] },
+    { id: 'musical', group: 'genres', label: '🎶 Мюзиклы', genres: [10402], keywords: ['musical'], mt: ['movie'] },
+    { id: 'war', group: 'genres', label: '🎖️ Военное', genres: [10752], mt: ['movie'] },
+    { id: 'western', group: 'genres', label: '🤠 Вестерны', genres: [37], mt: ['movie'] },
+    { id: 'documentary', group: 'genres', label: '🎥 Документальное', genres: [99], mt: ['movie'] },
+    { id: 'psychthriller', group: 'genres', label: '🧠 Психологические триллеры', genres: [53], keywords: ['psychological thriller'], mt: ['movie'] },
+
     { id: 'superhero', group: 'themes', label: '🦸 Супергероика', keywords: ['superhero', 'based on comic'] },
     { id: 'love', group: 'themes', label: '💘 Про любовь', genres: [10749] },
     { id: 'space', group: 'themes', label: '🚀 Космос', keywords: ['space', 'outer space', 'space travel', 'astronaut'] },
@@ -63,7 +74,7 @@ const TASTE_TAGS = [
     { id: 'disaster', group: 'themes', label: '🌋 Катастрофы', keywords: ['disaster', 'natural disaster'] },
 
     { id: 'russian', group: 'origin', label: '🪆 Русское', lang: 'ru', mt: ['movie', 'tv'], minVotes: 30 },
-    { id: 'korean', group: 'origin', label: '🫰 Корейское', lang: 'ko', mt: ['movie', 'tv'], minVotes: 50 },
+    { id: 'korean', group: 'origin', label: '🫰 Дорамы', countries: ['KR', 'JP', 'CN', 'TW', 'TH'], mt: ['tv'], notAnimation: true, minVotes: 50 },
     { id: 'french', group: 'origin', label: '🥐 Французское', lang: 'fr', minVotes: 80 },
     { id: 'anime', group: 'origin', label: '🍥 Аниме', lang: 'ja', genres: [16], mt: ['tv', 'movie'], minVotes: 50 },
     { id: 'oldies', group: 'origin', label: '📼 Старое кино', to: '1985-12-31' },
@@ -71,12 +82,29 @@ const TASTE_TAGS = [
     { id: 'tens', group: 'origin', label: '📱 Кино 2010-х', from: '2010-01-01', to: '2019-12-31' },
     { id: 'new', group: 'origin', label: '🆕 Новинки', from: `${THIS_YEAR - 1}-01-01`, sort: 'popularity.desc', minVotes: 80 },
 
-    { id: 'cartoons', group: 'format', label: '🧸 Мультфильмы', genres: [16], notLang: 'ja' },
-    { id: 'short', group: 'format', label: '⏱ До полутора часов', runtimeMax: 95 },
-    { id: 'miniseries', group: 'format', label: '📺 Мини-сериалы', mt: ['tv'], tvType: 2, minVotes: 80 }
+    { id: 'hollywood', group: 'origin', label: '🌴 Голливуд', country: 'US', lang: 'en', mt: ['movie'] },
+    { id: 'british', group: 'origin', label: '🇬🇧 Британское', country: 'GB', mt: ['movie', 'tv'] },
+    { id: 'italian', group: 'origin', label: '🇮🇹 Итальянское', lang: 'it', mt: ['movie', 'tv'] },
+    { id: 'spanish', group: 'origin', label: '🇪🇸 Испанское', country: 'ES', mt: ['movie', 'tv'] },
+    { id: 'indian', group: 'origin', label: '🇮🇳 Индийское', country: 'IN', mt: ['movie', 'tv'] },
+    { id: 'turkish', group: 'origin', label: '🇹🇷 Турецкое', lang: 'tr', mt: ['movie', 'tv'] },
+    { id: 'soviet', group: 'origin', label: '🎞️ Советское кино', country: 'SU', to: '1991-12-26', mt: ['movie'], minVotes: 10 },
+
+    { id: 'miniseries', group: 'format', label: '📺 Мини-сериалы', mt: ['tv'], tvType: 2, minVotes: 80 },
+    { id: 'short', group: 'format', label: '⏱️ Короткометражки', runtimeMin: 1, runtimeMax: 40, mt: ['movie'], minVotes: 10 },
+    { id: 'sitcom', group: 'format', label: '🛋️ Ситкомы', genres: [35], keywords: ['sitcom'], mt: ['tv'] },
+    { id: 'longseries', group: 'format', label: '📚 5 сезонов и больше', minSeasons: 5, mt: ['tv'] },
+    { id: 'niche', group: 'format', label: '💎 Нишевое кино', sort: 'vote_average.desc', minVotes: 30, maxVotes: 300, mt: ['movie'] },
+    { id: 'arthouse', group: 'format', label: '🎬 Авторское кино', keywords: ['arthouse', 'art house'], mt: ['movie'], minVotes: 20 },
+    { id: 'blockbuster', group: 'format', label: '🍿 Блокбастеры', sort: 'popularity.desc', minVotes: 5000, mt: ['movie'] },
+    { id: 'independent', group: 'format', label: '🎞️ Независимое кино', keywords: ['independent film'], mt: ['movie'], minVotes: 30 },
+    { id: 'franchise', group: 'format', label: '🔗 Кинофраншизы', inCollection: true, mt: ['movie'] },
+    { id: 'anthology', group: 'format', label: '📖 Сериалы-антологии', keywords: ['anthology'], mt: ['tv'] }
 ];
 
 const TASTE_MIN = 3;
+// Текущий лимит таблицы profile_tastes.
+const TASTE_MAX = 60;
 const KEYWORD_CACHE = 'tmdb-keywords-v1';
 
 const TASTES_CACHE = 'tastes-v1';
@@ -258,7 +286,11 @@ document.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-taste]');
     if (chip) {
         const id = chip.dataset.taste;
-        if (tasteDraft.has(id)) tasteDraft.delete(id); else tasteDraft.add(id);
+        if (tasteDraft.has(id)) tasteDraft.delete(id);
+        else {
+            if (tasteDraft.size >= TASTE_MAX) { toast(`Можно выбрать до ${TASTE_MAX} интересов`); return; }
+            tasteDraft.add(id);
+        }
         chip.classList.toggle('active', tasteDraft.has(id));
         chip.setAttribute('aria-pressed', String(tasteDraft.has(id)));
         window.tgApp?.HapticFeedback?.selectionChanged();
@@ -302,14 +334,16 @@ function tagRequests(tag, keywordIds, discoverType) {
         else return [];
     }
     if (tag.lang) params.with_original_language = tag.lang;
-    if (tag.runtimeMax) { params['with_runtime.lte'] = tag.runtimeMax; params['with_runtime.gte'] = 60; }
-    if (tag.minVotes && params.sort_by === 'popularity.desc') params['vote_count.gte'] = tag.minVotes;
+    if (tag.country) params.with_origin_country = tag.country;
+    if (tag.countries) params.with_origin_country = tag.countries.join('|');
+    if (tag.runtimeMax) { params['with_runtime.lte'] = tag.runtimeMax; params['with_runtime.gte'] = tag.runtimeMin || 60; }
+    if (tag.minVotes && ['popularity.desc', 'vote_average.desc'].includes(params.sort_by)) params['vote_count.gte'] = tag.minVotes;
     const discoverMedia = discoverType && DISCOVER_TYPES[discoverType].media;
     const media = discoverMedia ? discoverMedia.filter(mt => !tag.mt || tag.mt.includes(mt)) : tag.mt || ['movie'];
     return media.flatMap(mt => {
         const p = { ...params };
         let mediaGenres = genres;
-        if (discoverType && mt === 'tv') {
+        if (mt === 'tv' && (discoverType || tag.mt?.length > 1)) {
             mediaGenres = genres.map(genre => discoverGenreId(genre, mt));
             if (mediaGenres.some(genre => !DC_GENRES.tv.some(([id]) => id === genre) && !Object.hasOwn(TV_GENRE_MAP, genre))) return [];
         }
@@ -339,11 +373,26 @@ async function loadTasteRows(limit = 6, discoverType) {
     const results = await tmdbBatch(plans.map(p => p.request));
 
     const rows = new Map();
-    plans.forEach((plan, idx) => {
+    for (const [idx, plan] of plans.entries()) {
         // Исключить язык в TMDB discover нельзя — отсекаем здесь (мультфильмы без аниме)
-        const list = cleanResults(results[idx], plan.mt, 20, true, plan.tag.minVotes)
+        let list = cleanResults(results[idx], plan.mt, 20, true, plan.tag.minVotes)
             .filter(r => (!plan.tag.notLang || r.lang !== plan.tag.notLang)
+                && (!plan.tag.notAnimation || !r.cartoon)
+                && (!plan.tag.maxVotes || r.votes <= plan.tag.maxVotes)
                 && (!discoverType || (r.mt === plan.mt && r.cartoon === (discoverType === 'animation'))));
+        if (plan.tag.minSeasons || plan.tag.inCollection) {
+            const verified = [];
+            for (let offset = 0; offset < list.length; offset += 12) {
+                const chunk = list.slice(offset, offset + 12);
+                const details = await tmdbBatch(chunk.map(r => ({ path: `${r.mt}/${r.id}`, params: {} })));
+                chunk.forEach((r, i) => {
+                    const d = details[i];
+                    if (d && (!plan.tag.minSeasons || d.number_of_seasons >= plan.tag.minSeasons)
+                        && (!plan.tag.inCollection || d.belongs_to_collection)) verified.push(r);
+                });
+            }
+            list = verified;
+        }
         const row = rows.get(plan.tag.id) || { tag: plan.tag, items: [] };
         // фильмы и сериалы одной темы — вперемешку
         const merged = [];
@@ -353,7 +402,7 @@ async function loadTasteRows(limit = 6, discoverType) {
         }
         row.items = merged;
         rows.set(plan.tag.id, row);
-    });
+    }
     return [...rows.values()]
         .filter(row => row.items.length >= (discoverType ? 1 : 4))
         .map(row => ({ kicker: 'Вы любите', title: row.tag.label, tagId: row.tag.id, items: row.items.slice(0, 20) }));
