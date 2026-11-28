@@ -209,14 +209,14 @@ function renderTastes(first) {
     tasteDraft = new Set(tastes.tags);
     grid.innerHTML = `
         <section class="dc-hero">
-            <h2>${first ? '👋 Что вам интересно?' : '🏷 Мои интересы'}</h2>
+            <h2>${first ? 'Что вам интересно?' : 'Мои интересы'}</h2>
             <p>Выберите темы, которые любите${first ? ` — хотя бы ${TASTE_MIN}` : ''}. По ним подберём фильмы и сериалы, а когда появятся оценки — будем учитывать и их.</p>
         </section>
         ${TASTE_GROUPS.map(([group, title]) => `
-            <section class="taste-group">
-                <h3>${title}</h3>
+            <section class="taste-group" data-taste-group="${group}">
+                <h3>${title}<span>${TASTE_TAGS.filter(t => t.group === group).length}</span></h3>
                 <div class="bubble-cloud">
-                    ${TASTE_TAGS.filter(t => t.group === group).map(bubbleHtml).join('')}
+                    ${TASTE_TAGS.filter(t => t.group === group).sort((a,b) => bubbleHash(a.id) - bubbleHash(b.id)).map(bubbleHtml).join('')}
                 </div>
             </section>`).join('')}
         <div class="dc-bar taste-bar">
@@ -227,23 +227,23 @@ function renderTastes(first) {
     updateTasteBar(first);
 }
 
-// Размер и небольшой сдвиг у каждого пузырька свои, но постоянные —
-// облако выглядит живым и не прыгает между открытиями
-function bubbleHtml(tag, index) {
-    let h = 0;
-    for (const ch of tag.id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    const [emoji, ...words] = tag.label.split(' ');
-    const label = words.join(' ');
-    const longest = Math.max(...words.map(w => w.length));
-    // Пузырёк подбирается под самое длинное слово, чтобы слова не ломались
-    const size = Math.max(h % 3, longest >= 11 ? 2 : longest >= 8 ? 1 : 0);
-    const dy = ((h >>> 3) % 17) - 8;
-    const dx = (h >>> 7) % 7;
+// Постоянный смешанный порядок: облако не перескакивает при повторном открытии.
+function bubbleHash(id) {
+    let h = 2166136261;
+    for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    return h >>> 0;
+}
+
+function bubbleHtml(tag) {
+    const hash = bubbleHash(tag.id);
+    const label = tagTitle(tag);
+    const longest = Math.max(...label.split(' ').map(word => word.length));
+    const size = longest >= 13 ? 3 : label.length > 15 || longest >= 10 ? 2 : longest >= 9 ? 1 : hash % 2;
+    const drift = ((hash >>> 8) % 11) - 5;
     const on = tasteDraft.has(tag.id);
     return `
-        <button type="button" class="bubble bubble-${size}${longest >= 13 ? ' bubble-tight' : ''}${on ? ' active' : ''}" data-taste="${tag.id}" aria-pressed="${on}"
-            style="--dy: ${dy}px; --dx: ${dx}px; --delay: ${Math.min(index, 20) * 25}ms">
-            <span class="bubble-emoji" aria-hidden="true">${emoji}</span>
+        <button type="button" class="bubble bubble-${size}${on ? ' active' : ''}" data-taste="${tag.id}" aria-pressed="${on}" style="--bubble-drift: ${drift}px">
+            <span class="bubble-icon" aria-hidden="true">${tasteIcon(tag.id)}</span>
             <span class="bubble-label">${escapeHtml(label)}</span>
         </button>`;
 }
