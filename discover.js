@@ -109,13 +109,15 @@ const inWantList = (item) => splitList(item?.customlists).includes(WANT_LIST);
 async function dbWrite(method, path, body) {
     const token = await myToken();
     if (!token) throw new Error('нужно войти через Telegram');
+    const returnsRows = method !== 'DELETE';
+    if (returnsRows) path += `${path.includes('?') ? '&' : '?'}select=${COLLECTION_RETURN_FIELDS}`;
     const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
         method,
         headers: {
             apikey: SUPABASE_KEY,
             Authorization: `Bearer ${token}`,
             'content-type': 'application/json',
-            Prefer: 'return=representation'
+            Prefer: returnsRows ? 'return=representation' : 'return=minimal'
         },
         body: body ? JSON.stringify(body) : undefined
     });
@@ -149,7 +151,7 @@ async function addFromTmdb(r, { rating = null, want = false, review = '' }) {
             tmdb_type: r.mt
         };
         const [row] = await dbWrite('POST', 'collection', payload);
-        row.details = { description: row.description || '', review: row.review ?? review };
+        row.details = { description: row.description || '', review };
         items.unshift(row);
         dc.added++;
         onItemsChanged();
@@ -177,7 +179,7 @@ async function updateOwned(item, patch, r) {
         if (!row) throw new Error('Запись не найдена');
         Object.assign(item, row);
         if (Object.hasOwn(patch, 'review')) {
-            item.details = { description: row.description || '', review: row.review ?? patch.review };
+            item.details = { description: row.description || '', review: patch.review };
         }
         onItemsChanged();
         if (!inWantList(before) && inWantList(item)) toast('Добавлено в «Хочу посмотреть»', true);

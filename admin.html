@@ -119,7 +119,7 @@
                             <label for="f_review">Мой отзыв</label>
                             <button type="button" class="btn btn-sm" data-insert-image="f_review">🖼️ Картинка</button>
                         </div>
-                        <textarea id="f_review" placeholder="Что зацепило, кому советуете, с чем сравнить… Короткая цитата попадёт в сообщение «Поделиться»."></textarea>
+                        <textarea id="f_review" placeholder="Что зацепило, кому советуете, с чем сравнить… При отправке в Telegram можно выбрать, включать ли отзыв."></textarea>
                         <div class="hint char-count" id="reviewCount"></div>
                     </div>
 
@@ -199,7 +199,7 @@
 
         function updateReviewCount() {
             const n = $('f_review').value.length;
-            $('reviewCount').textContent = n ? `${n} ${n > 280 ? '· в сообщение «Поделиться» попадут первые ~280 символов' : ''}` : '';
+            $('reviewCount').textContent = n ? `${n}` : '';
         }
         $('f_review').addEventListener('input', updateReviewCount);
 
@@ -358,10 +358,19 @@
             showFilled(true);
         });
 
+        async function loadOwnCollection() {
+            try {
+                return await run(db.rpc('my_collection').order('id', { ascending: false }));
+            } catch (error) {
+                if (error.code !== 'PGRST202') throw error;
+                return run(db.from('collection').select('*').eq('owner_id', userId).order('id', { ascending: false }));
+            }
+        }
+
         async function load() {
             try {
                 const [data, lists] = await Promise.all([
-                    run(db.from('collection').select('*').eq('owner_id', userId).order('id', { ascending: false })),
+                    loadOwnCollection(),
                     run(db.from('lists').select('name').eq('owner_id', userId))
                 ]);
                 items = data;

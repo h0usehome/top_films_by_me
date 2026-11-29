@@ -69,14 +69,20 @@
     })();
 
     // Подготовить красивое сообщение с постером (см. Edge Function) — id для shareMessage
-    window.tgPrepareShare = async (filmId) => {
+    window.tgPrepareShare = async (share, signal) => {
         const res = await fetch(TG_FUNCTION_URL, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'share', initData, filmId })
+            body: JSON.stringify({ ...share, action: 'prepare-film-share', initData }),
+            signal
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        if (!res.ok) {
+            const oldFunction = res.status === 400 && data.error === 'Неизвестное действие';
+            throw Object.assign(new Error(data.error || `HTTP ${res.status}`), {
+                code: oldFunction ? 'share_api_unavailable' : data.code
+            });
+        }
         return data;
     };
 
