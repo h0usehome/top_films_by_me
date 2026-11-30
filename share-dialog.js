@@ -1,5 +1,5 @@
 // Предпросмотр и выбор способа отправки. Правила подписи общие с Edge Function.
-const shareFormat = import('./supabase/functions/telegram/film-share.mjs');
+const shareFormat = import('./supabase/functions/telegram/film-share.mjs?v=2');
 const shareControl = id => document.getElementById(id);
 const shareDialog = shareControl('shareDialog');
 let sharing = null;
@@ -149,7 +149,7 @@ function renderShareDialog() {
     const over = preview.length > preview.limit;
     const spoilerUnavailable = preview.spoiler && !formatted;
     const poster = shareControl('sharePoster');
-    const source = photo ? (mode === 'web' ? current.fileUrl : preview.poster) : '';
+    const source = photo && !current.previewPosterFailed ? (mode === 'web' ? current.fileUrl : preview.poster) : '';
     poster.hidden = !source;
     if (source && poster.getAttribute('src') !== source) poster.src = source;
 
@@ -171,6 +171,7 @@ function renderShareDialog() {
     if (current.fileLoading) notices.push('Загружаем файл постера…');
     else if (!photo) notices.push(current.posterFailed ? 'Постер недоступен. Telegram откроет текстовое сообщение.'
         : 'Постер не прикрепится. Telegram откроет текстовое сообщение.');
+    if (photo && current.previewPosterFailed) notices.push('Постер не загрузился в предпросмотре. При отправке Telegram проверит изображение.');
     if (mode === 'web') notices.push('Выберите Telegram в меню устройства. Передача фото и подписи зависит от приложения.');
     if (spoilerUnavailable) notices.push('Этот способ не скрывает спойлеры. Отключите рецензию, чтобы отправить описание.');
     if (over) notices.push(`Длина ${preview.length} из ${preview.limit}. Сократите текст для отправки.`);
@@ -198,10 +199,14 @@ function closeShareDialog() {
     notifyChange();
 }
 
-function sharePreparedMessage(id, onOpen) {
+function sharePreparedMessage(id, onOpen, signal) {
     const tg = window.tgApp;
     return new Promise((resolve, reject) => {
+        let settled = false;
         function finish(error, sent = false) {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
             tg.offEvent('shareMessageFailed', onFailure);
             if (error && error !== 'USER_DECLINED') reject(Object.assign(new Error('Telegram не смог отправить сообщение'), { code: error }));
             else resolve(sent);
@@ -209,6 +214,9 @@ function sharePreparedMessage(id, onOpen) {
         function onFailure(event) {
             finish(event?.error || 'MESSAGE_SEND_FAILED');
         }
+        function onAbort() { finish(null); }
+        if (signal.aborted) { resolve(false); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
         tg.onEvent('shareMessageFailed', onFailure);
         try {
             tg.shareMessage(id, sent => {
@@ -218,8 +226,7 @@ function sharePreparedMessage(id, onOpen) {
             });
             onOpen();
         } catch (error) {
-            tg.offEvent('shareMessageFailed', onFailure);
-            reject(error);
+            finish(error?.code || 'MESSAGE_SEND_FAILED');
         }
     });
 }
@@ -251,8 +258,13 @@ async function sendFilmRecommendation() {
             if (sharing !== current) return;
             if (!prepared.id || !Number.isFinite(prepared.expiration_date)) throw new Error('Не удалось подготовить сообщение');
             if (prepared.expiration_date * 1000 <= Date.now()) throw Object.assign(new Error(), { code: 'ID_EXPIRED' });
-            const sent = await sharePreparedMessage(prepared.id, () => setShareStatus('Открыт выбор получателя в Telegram.'));
-            if (sharing === current) setShareStatus(sent ? 'Сообщение отправлено.' : 'Отправка отменена.');
+            const sent = await sharePreparedMessage(prepared.id,
+                () => setShareStatus('Открыт выбор получателя в Telegram.'), current.controller.signal);
+            if (sharing !== current) return;
+            if (sent) {
+                closeShareDialog();
+                toast('Сообщение отправлено.');
+            } else setShareStatus('Отправка отменена.');
         }
     } catch (error) {
         if (sharing !== current) return;
@@ -315,7 +327,8 @@ shareControl('shareFallback').addEventListener('click', () => {
 shareControl('shareClose').addEventListener('click', closeShareDialog);
 shareControl('sharePoster').addEventListener('error', () => {
     if (!sharing?.transport?.photo) return;
-    sharing.posterFailed = true;
+    if (sharing.transport.mode === 'telegram') sharing.previewPosterFailed = true;
+    else sharing.posterFailed = true;
     renderShareDialog();
 });
 shareControl('shareText').addEventListener('click', event => {

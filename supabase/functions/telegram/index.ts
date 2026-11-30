@@ -16,7 +16,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
 import {
     FILM_TYPES, TEXT_MESSAGE_LIMIT, filmRecommendation, filmShareUrl, shareFingerprint,
-    telegramPosterUrl, validFilmId
+    resolveTelegramPoster, telegramInlineResult, validFilmId
 } from './film-share.mjs';
 
 const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
@@ -174,21 +174,6 @@ function shareOptions(raw: unknown): ShareOptions {
     return { rating, review, recommend, spoiler, textLimit };
 }
 
-async function reachablePhoto(poster: string) {
-    const url = telegramPosterUrl(poster);
-    if (!url) return '';
-    try {
-        const res = await fetch(url, {
-            method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(4000),
-            headers: { accept: 'image/jpeg' }
-        });
-        const size = Number(res.headers.get('content-length'));
-        return res.ok && res.headers.get('content-type')?.split(';')[0] === 'image/jpeg' && size <= 5_000_000 ? url : '';
-    } catch {
-        return '';
-    }
-}
-
 async function prepareShare(tg: TgUser, body: Record<string, unknown>) {
     const { filmId, filmType, media, fingerprint } = body;
     if (typeof filmId !== 'string' || !validFilmId(filmId) || typeof filmType !== 'string' || !FILM_TYPES.includes(filmType)) {
@@ -231,22 +216,10 @@ async function prepareShare(tg: TgUser, body: Record<string, unknown>) {
         throw new HttpError(409, 'Данные карточки изменились. Откройте предпросмотр заново', 'share_changed');
     }
 
-    const photo = media === 'photo' ? await reachablePhoto(recommendation.poster) : '';
+    const photo = media === 'photo' ? await resolveTelegramPoster(recommendation.poster) : '';
     const photoError = () => new HttpError(422, 'Не удалось прикрепить постер', 'poster_unavailable');
     if (media === 'photo' && !photo) throw photoError();
-    const id = crypto.randomUUID();
-    const result = photo
-        ? {
-            type: 'photo', id, photo_url: photo, thumbnail_url: photo,
-            caption: recommendation.message, caption_entities: recommendation.entities
-        }
-        : {
-            type: 'article', id, title: recommendation.title,
-            input_message_content: {
-                message_text: recommendation.message, entities: recommendation.entities,
-                link_preview_options: { is_disabled: true }
-            }
-        };
+    const result = telegramInlineResult(recommendation, crypto.randomUUID(), photo);
     try {
         const prepared = await tgApi('savePreparedInlineMessage', {
             user_id: tg.id, result,

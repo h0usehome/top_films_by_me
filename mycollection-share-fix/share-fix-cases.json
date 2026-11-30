@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "note": "Синтетические фикстуры; имена полей условны. example.invalid — заглушка для mock, не реальный URL. Адаптировать к фактическим функциям. Не отправлять реальные сообщения в автотестах.",
+  "encoding_cases": [
+    {
+      "id": "spaces",
+      "raw": "Очень хороший фильм"
+    },
+    {
+      "id": "literal_plus",
+      "raw": "C++ и 10+ баллов"
+    },
+    {
+      "id": "unicode",
+      "raw": "Кино 🎬\nОценка: 8/10\nЁжик — супер!"
+    },
+    {
+      "id": "reserved",
+      "raw": "100% & # ? = + %20 %2B"
+    },
+    {
+      "id": "markup",
+      "raw": "<отлично> & \"кино\" _* [тест]"
+    }
+  ],
+  "message_cases": [
+    {
+      "id": "photo_review",
+      "input": {
+        "title": "Тестовый фильм",
+        "year": 2024,
+        "rating": 8,
+        "review": "Очень хороший фильм + музыка",
+        "description": "Описание, которое не должно появиться",
+        "poster_url": "https://example.invalid/poster.jpg",
+        "film_url": "https://example.invalid/film/1"
+      },
+      "expect": {
+        "type": "photo",
+        "has_input_message_content": false,
+        "contains": [
+          "Тестовый фильм",
+          "2024",
+          "8",
+          "Очень хороший фильм + музыка",
+          "https://example.invalid/film/1"
+        ],
+        "excludes": [
+          "Описание, которое не должно появиться"
+        ],
+        "url_at_end": true,
+        "max_caption_characters": 1024
+      }
+    },
+    {
+      "id": "blank_review",
+      "input": {
+        "review": "  \n\t",
+        "description": "Описание фильма с пробелами",
+        "poster_url": "https://example.invalid/poster.jpg"
+      },
+      "expect": {
+        "type": "photo",
+        "contains": [
+          "Описание фильма с пробелами"
+        ]
+      }
+    },
+    {
+      "id": "no_poster",
+      "input": {
+        "poster_url": null,
+        "review": "Рецензия"
+      },
+      "expect": {
+        "text_fallback": true,
+        "contains": [
+          "Рецензия"
+        ]
+      }
+    },
+    {
+      "id": "unavailable_poster",
+      "input": {
+        "poster_url": "https://example.invalid/404.jpg",
+        "mock_poster_status": 404
+      },
+      "expect": {
+        "explicit_fallback_or_retryable_error": true,
+        "silent_success": false
+      }
+    },
+    {
+      "id": "long_review",
+      "input": {
+        "review": "Очень длинная рецензия 🎬 ",
+        "repeat_review": 100,
+        "film_url": "https://example.invalid/film/1",
+        "poster_url": "https://example.invalid/poster.jpg"
+      },
+      "expect": {
+        "max_caption_characters": 1024,
+        "url_at_end": true,
+        "valid_unicode": true
+      }
+    }
+  ],
+  "ui_cases": [
+    {
+      "id": "prepared_only",
+      "event": "prepared_id_received",
+      "expect": {
+        "dialog_open": true,
+        "success_notice": false
+      }
+    },
+    {
+      "id": "sent",
+      "event": "callback_true",
+      "expect": {
+        "dialog_open": false,
+        "success_notice": true,
+        "mini_app_closed": false
+      }
+    },
+    {
+      "id": "cancelled_or_unsent",
+      "event": "callback_false",
+      "expect": {
+        "dialog_open": true,
+        "success_notice": false,
+        "retry_enabled": true
+      }
+    },
+    {
+      "id": "api_error",
+      "event": "prepare_rejected",
+      "expect": {
+        "dialog_open": true,
+        "success_notice": false,
+        "error_notice": true,
+        "retry_enabled": true
+      }
+    },
+    {
+      "id": "double_click",
+      "event": "two_clicks_while_pending",
+      "expect": {
+        "active_share_operations": 1
+      }
+    },
+    {
+      "id": "duplicate_callback",
+      "event": "same_success_twice",
+      "expect": {
+        "close_calls": 1,
+        "success_notices": 1
+      }
+    },
+    {
+      "id": "stale_callback",
+      "event": "previous_attempt_success_after_new_dialog_opened",
+      "expect": {
+        "new_dialog_open": true
+      }
+    },
+    {
+      "id": "legacy_fallback",
+      "event": "open_share_link_without_delivery_callback",
+      "expect": {
+        "success_notice": false,
+        "manual_close_available": true
+      }
+    }
+  ]
+}

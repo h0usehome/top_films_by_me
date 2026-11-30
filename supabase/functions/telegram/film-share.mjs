@@ -45,9 +45,55 @@ export function telegramPosterUrl(url) {
     const { hostname, pathname, protocol, port, username, password } = new URL(url);
     if (protocol !== 'https:' || port || username || password) return '';
     const allowed = (hostname === 'image.tmdb.org' && /^\/t\/p\/w500\/[\w-]+\.jpe?g$/i.test(pathname))
-        || (hostname === 'avatars.mds.yandex.net' && /^\/get-kinopoisk-image\/[\w/-]+\/600x900$/.test(pathname))
+        || (hostname === 'avatars.mds.yandex.net' && (/^\/get-kinopoisk-image\/[\w/-]+\/600x900$/.test(pathname)
+            || /^\/get-ott\/\d+\/[\w-]+\/600x900$/.test(pathname)))
         || (hostname === 'lh3.googleusercontent.com' && /^\/d\/[\w-]+$/.test(pathname));
     return allowed ? url : '';
+}
+
+export async function resolveTelegramPoster(poster, fetchPoster = fetch) {
+    const signal = AbortSignal.timeout(4000);
+    try {
+        let url = telegramPosterUrl(poster);
+        for (let redirects = 0; url && redirects <= 2; redirects++) {
+            const response = await fetchPoster(url, {
+                redirect: 'manual', signal, headers: { accept: 'image/jpeg', range: 'bytes=0-2' }
+            });
+            try {
+                if ([301, 302, 303, 307, 308].includes(response.status)) {
+                    const location = response.headers.get('location');
+                    url = location ? telegramPosterUrl(new URL(location, url).href) : '';
+                    continue;
+                }
+                const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+                if (![200, 206].includes(response.status) || mime !== 'image/jpeg' || !response.body) return '';
+                const length = response.status === 206
+                    ? response.headers.get('content-range')?.match(/^bytes 0-\d+\/(\d+)$/)?.[1]
+                    : response.headers.get('content-length');
+                if ((response.status === 206 && !length) || (length && (Number(length) < 3 || Number(length) > 5_000_000))) return '';
+                const reader = response.body.getReader();
+                const signature = [0xff, 0xd8, 0xff];
+                try {
+                    let read = 0;
+                    while (read < signature.length) {
+                        const { value, done } = await reader.read();
+                        if (done) return '';
+                        for (const byte of value) {
+                            if (byte !== signature[read++]) return '';
+                            if (read === signature.length) return url;
+                        }
+                    }
+                } finally {
+                    reader.releaseLock();
+                }
+            } finally {
+                await response.body?.cancel().catch(() => {});
+            }
+        }
+    } catch {
+        // Недоступный или неподдерживаемый постер обрабатывается вызывающим кодом.
+    }
+    return '';
 }
 
 function shareText(value) {
@@ -144,8 +190,20 @@ export async function shareFingerprint(recommendation) {
 }
 
 export function telegramShareLink(recommendation) {
-    const url = new URL('https://t.me/share/url');
-    url.searchParams.set('url', recommendation.url);
-    url.searchParams.set('text', recommendation.linkShareText);
-    return url.href;
+    // Telegram получает %20 для пробелов и %2B для буквальных плюсов.
+    return `https://t.me/share/url?url=${encodeURIComponent(recommendation.url)}&text=${encodeURIComponent(recommendation.linkShareText)}`;
+}
+
+export function telegramInlineResult(recommendation, id, photo) {
+    if (photo) return {
+        type: 'photo', id, photo_url: photo, thumbnail_url: photo,
+        caption: recommendation.message, caption_entities: recommendation.entities
+    };
+    return {
+        type: 'article', id, title: recommendation.title,
+        input_message_content: {
+            message_text: recommendation.message, entities: recommendation.entities,
+            link_preview_options: { is_disabled: true }
+        }
+    };
 }
