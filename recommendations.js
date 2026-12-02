@@ -1,4 +1,7 @@
 const RECS_TTL_MS = 6 * 60 * 60 * 1000;
+const RECS_CACHE_VERSION = 2;
+const REC_ROW_MIN = 10;
+const REC_ROW_LIMIT = 16;
 const REC_DEFAULTS = { hide_watched: true, hide_watchlist: true, trend_period: 'week' };
 const recPreferences = new Map();
 const recViews = new Map();
@@ -49,9 +52,9 @@ function recommendationCandidates(results, media, type, strict = false) {
     });
 }
 
-async function recommendationBatch(plans) {
+async function recommendationBatch(plans, pages = 1) {
     const results = [];
-    for (let i = 0; i < plans.length; i += 12) results.push(...await tmdbBatch(plans.slice(i, i + 12)));
+    for (let i = 0; i < plans.length; i += 12) results.push(...await tmdbPages(plans.slice(i, i + 12), pages));
     if (results.some(item => !item || item.error) || results.length !== plans.length) throw new Error('Неполная выдача');
     return results;
 }
@@ -90,15 +93,15 @@ async function buildRecommendationRows(type, settings, account) {
     const rated = collection.filter(film => film.rating != null).length;
     const tags = tastes.tags.join(',');
     const rows = [];
-    function row(key, title, promise, limit = 12) {
+    function row(key, title, promise, limit = REC_ROW_LIMIT) {
         rows.push({ key, title, promise, limit });
     }
-    const catalog = (params, strict) => recommendationBatch(catalogRequests(type, params))
+    const catalog = (params, strict, pages = 4) => recommendationBatch(catalogRequests(type, params), pages)
         .then(results => recommendationCandidates(results, media, type, strict));
-    const trendKey = `trends:${account}:${type}:${settings.trend_period}`;
+    const trendKey = `trends:${RECS_CACHE_VERSION}:${account}:${type}:${settings.trend_period}`;
     row('trend', 'Сейчас в тренде', recommendationBatch(media.map(mt => ({
         path: `trending/${mt}/${settings.trend_period}`, params: regional
-    }))).then(results => {
+    })), 4).then(results => {
         const entries = recommendationCandidates(results, media, type);
         storeRecCache(trendKey, { items: entries });
         return entries;
@@ -106,9 +109,9 @@ async function buildRecommendationRows(type, settings, account) {
         const entries = recCache(trendKey)?.items;
         if (entries?.length) return { items: entries, stale: true };
         throw error;
-    }), 10);
+    }));
 
-    const groups = loadTasteRows(6, type, true);
+    const groups = loadTasteRows(6, type, true, {}, 3);
     const from = new Date();
     from.setMonth(from.getMonth() - 9);
     const date = today();
@@ -117,13 +120,13 @@ async function buildRecommendationRows(type, settings, account) {
         movie: { 'primary_release_date.gte': since, 'primary_release_date.lte': date },
         tv: { 'first_air_date.gte': since, 'first_air_date.lte': date }
     };
-    const fresh = tags ? loadTasteRows(5, type, true, freshFilters).then(results => mixTasteRows(results, 24))
+    const fresh = tags ? loadTasteRows(5, type, true, freshFilters, 3).then(results => mixTasteRows(results, 60))
         : Promise.resolve([]);
     const popularNew = () => recommendationBatch(media.map(mt => {
         const [plan] = catalogRequests(mt, {});
         return { ...plan, params: { ...plan.params, ...(type === 'animation' ? { without_genres: undefined, with_genres: 16 } : {}),
             ...freshFilters[mt], sort_by: 'popularity.desc' } };
-    })).then(results => recommendationCandidates(results, media, type));
+    }), 5).then(results => recommendationCandidates(results, media, type));
 
     const affinity = (async () => {
         const lists = await loadPersonalCollections().catch(() => []);
@@ -145,7 +148,7 @@ async function buildRecommendationRows(type, settings, account) {
         const result = await recommendationBatch(ready.map(seed => {
             const [mt, id] = catalogKeyFor(seed.film).split(':');
             return { path: `${mt}/${id}/recommendations`, params: regional };
-        }));
+        }), 2);
         const scores = new Map();
         const because = [];
         const weights = genreWeights(collection, members);
@@ -155,7 +158,7 @@ async function buildRecommendationRows(type, settings, account) {
             if (film.rating >= 7) because.push({ tagId: String(film.id), title: `Потому что вам понравилось «${film.title}»`, items: entries });
             entries.forEach((item, rank) => {
                 const entry = scores.get(item.key) || { item, score: 0, positive: false };
-                entry.score += weight * (1 - rank / 25);
+                entry.score += weight * 25 / (25 + rank);
                 if (weight > 0) {
                     entry.positive = true;
                     if (film.rating >= 7 && !entry.item.reason) entry.item = { ...entry.item, reason: `Похоже на «${film.title}»` };
@@ -171,7 +174,7 @@ async function buildRecommendationRows(type, settings, account) {
     row('personal', 'Специально для вас', Promise.allSettled([affinity, groups]).then(([scored, themes]) => {
         if (scored.status === 'rejected' && themes.status === 'rejected') throw scored.reason;
         const personal = scored.value?.items || [];
-        const interests = mixTasteRows(themes.value || []);
+        const interests = mixTasteRows(themes.value || [], 60);
         const step = Math.min(6, 2 + Math.floor(rated / 8));
         const mixed = [];
         for (let p = 0, i = 0; p < personal.length || i < interests.length;) {
@@ -179,12 +182,15 @@ async function buildRecommendationRows(type, settings, account) {
         }
         return mixed;
     }));
-    row('fresh', tags ? 'Новинки по вашим интересам' : 'Популярные новинки', tags ? fresh : popularNew(), 8);
-    row('because', 'Потому что вам понравилось', affinity.then(result => ({ groups: result.because })), 8);
-    row('themes', 'По вашим интересам', groups.then(result => ({ groups: result.slice(0, 4) })), 8);
+    row('fresh', tags ? 'Новинки по вашим интересам' : 'Популярные новинки', tags ? fresh.then(async entries => {
+        const unique = new Set(entries.filter(item => recEligible(item, settings)).map(item => item.key));
+        return unique.size >= REC_ROW_MIN ? { items: entries } : { title: 'Популярные новинки', items: await popularNew() };
+    }) : popularNew());
+    row('because', 'Потому что вам понравилось', affinity.then(result => ({ groups: result.because })));
+    row('themes', 'По вашим интересам', groups.then(result => ({ groups: result.slice(0, 4) })));
     row('gems', 'Скрытые жемчужины', catalog({ sort_by: 'vote_average.desc', 'vote_count.gte': 80,
-        'vote_count.lte': 1200, 'vote_average.gte': 7.2 }, true), 8);
-    row('cult', 'Культовое кино', catalog({ sort_by: 'vote_count.desc' }, true), 6);
+        'vote_count.lte': 1200, 'vote_average.gte': 7.2 }, true, 5));
+    row('cult', 'Культовое кино', catalog({ sort_by: 'vote_count.desc' }, true, 8), 20);
     return Promise.all(rows.map(async ({ key, title, promise, limit }) => {
         try {
             const result = await promise;
@@ -195,7 +201,7 @@ async function buildRecommendationRows(type, settings, account) {
 
 async function recData(type, settings, account, force) {
     const key = `${account}:${type}:${settings.trend_period}:${Number(settings.hide_watched)}:${Number(settings.hide_watchlist)}`;
-    const signature = JSON.stringify([today(), recVersion, tastes.tags,
+    const signature = JSON.stringify([RECS_CACHE_VERSION, today(), recVersion, tastes.tags,
         items.map(item => [item.id, item.rating, item.customlists]).sort(), [...hiddenRecommendations()].sort()]);
     const requestKey = `${key}:${signature}`;
     if (force || !recRequests.has(requestKey)) {
@@ -216,16 +222,18 @@ async function recData(type, settings, account, force) {
 function recRowMarkup(rows, settings) {
     const seen = new Set();
     const section = ({ key, title, items = [], error, stale, limit }) => {
-        const fresh = items.filter(item => recEligible(item, settings) && !seen.has(item.key));
-        const selected = [];
-        for (const item of fresh) {
-            if (seen.has(item.key)) continue;
+        const eligible = new Map();
+        for (const item of items) {
+            if (seen.has(item.key) || eligible.has(item.key) || !recEligible(item, settings)) continue;
+            eligible.set(item.key, item);
+            if (eligible.size >= limit) break;
+        }
+        if (eligible.size < REC_ROW_MIN && !error && !stale) return '';
+        const selected = eligible.size >= REC_ROW_MIN ? [...eligible.values()] : [];
+        for (const item of selected) {
             seen.add(item.key);
             dcSeen.set(item.key, item);
-            selected.push(item);
-            if (selected.length === limit) break;
         }
-        if (!selected.length && !error) return '';
         const retry = error || stale ? `<button type="button" class="btn-ghost" data-rec-retry>Повторить</button>` : '';
         const status = error || stale ? `<p role="status">${error ? (navigator.onLine ? 'Ряд не загрузился.' : 'Нет подключения.') : 'Показаны ранее загруженные тренды.'} ${retry}</p>` : '';
         return `<section class="home-section" data-rec-row="${escapeHtml(key)}">${status}
@@ -288,7 +296,6 @@ async function renderRecs(force = false) {
             ${Object.entries(DISCOVER_TYPES).map(([id, entry]) => `<button type="button" class="btn-ghost" data-rec-type="${id}"
                 aria-pressed="${type === id}">${entry.label}</button>`).join('')}
         </div>
-        <button type="button" class="btn-ghost" data-rec-settings aria-label="Настройки рекомендаций">⚙</button>
         </div>${tasteSummaryHtml()}<div id="recRows"><div class="grid">${dcSkeleton(8)}</div></div>`;
     const region = $('recRows');
     try {
@@ -364,7 +371,10 @@ async function openRecSettings(trigger) {
 }
 
 document.addEventListener('click', event => {
-    if (state.view !== 'recs' || !isMine()) return;
+    if (!isMine()) return;
+    const settings = event.target.closest('[data-rec-settings]');
+    if (settings) { openRecSettings(settings); return; }
+    if (state.view !== 'recs') return;
     const type = event.target.closest('[data-rec-type]');
     if (type && type.dataset.recType !== recommendationType()) {
         rememberViewport(state);
@@ -375,6 +385,4 @@ document.addEventListener('click', event => {
     }
     const retry = event.target.closest('[data-rec-retry]');
     if (retry) retryRecommendationRow(retry);
-    const settings = event.target.closest('[data-rec-settings]');
-    if (settings) openRecSettings(settings);
 });

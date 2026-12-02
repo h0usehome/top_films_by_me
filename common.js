@@ -69,6 +69,10 @@ function posterImg(url, { size = 'card', alt = '', lazy = true, cls = '' } = {})
         ` alt="${escapeHtml(alt)}" decoding="async"${lazy ? ' loading="lazy"' : ''}>`;
 }
 
+function imageProxySrc(url) {
+    return 'https://wsrv.nl/?url=' + encodeURIComponent(url.replace(/^https?:\/\//, ''));
+}
+
 // Если постер не загрузился: исходный размер → прокси wsrv.nl (выручает, когда
 // источник блокируется сетью) → заглушка
 document.addEventListener('error', (e) => {
@@ -82,7 +86,7 @@ document.addEventListener('error', (e) => {
         img.src = original;
     } else if (stage !== 'proxy' && stage !== 'fallback' && original && /^https?:\/\//.test(original)) {
         img.dataset.stage = 'proxy';
-        img.src = 'https://wsrv.nl/?url=' + encodeURIComponent(original.replace(/^https?:\/\//, ''));
+        img.src = imageProxySrc(original);
     } else if (stage !== 'fallback') {
         img.dataset.stage = 'fallback';
         img.src = FALLBACK_POSTER;

@@ -359,7 +359,7 @@ function tagRequests(tag, keywordIds, discoverType) {
 }
 
 // Ряды по выбранным темам: до 6 тем, порядок меняется каждый день
-async function loadTasteRows(limit = 6, discoverType, allowOwned = false, filters = {}) {
+async function loadTasteRows(limit = 6, discoverType, allowOwned = false, filters = {}, pages = 1) {
     const picked = myTasteTags()
         .filter(tag => !discoverType || !tag.mt || tag.mt.some(mt => DISCOVER_TYPES[discoverType].media.includes(mt)))
         .map(tag => ({ tag, order: dailyRandom(`tag:${tag.id}`) }))
@@ -370,15 +370,15 @@ async function loadTasteRows(limit = 6, discoverType, allowOwned = false, filter
     const keywordIds = await resolveKeywords(picked.flatMap(t => t.keywords || []));
     const plans = picked.flatMap(tag => tagRequests(tag, keywordIds, discoverType)).slice(0, 12);
     if (!plans.length) return [];
-    const results = await tmdbBatch(plans.map(({request, mt}) => ({
+    const results = await tmdbPages(plans.map(({request, mt}) => ({
         ...request, params: { ...request.params, ...filters[mt] }
-    })));
+    })), pages);
     if (results.length !== plans.length || results.some(result => !result || result.error)) throw new Error('Интересы недоступны');
 
     const rows = new Map();
     for (const [idx, plan] of plans.entries()) {
         // Исключить язык в TMDB discover нельзя — отсекаем здесь (мультфильмы без аниме)
-        let list = cleanResults(results[idx], plan.mt, 20, true, plan.tag.minVotes, allowOwned)
+        let list = cleanResults(results[idx], plan.mt, 20 * pages, true, plan.tag.minVotes, allowOwned)
             .filter(r => (!plan.tag.notLang || r.lang !== plan.tag.notLang)
                 && (!plan.tag.notAnimation || !r.cartoon)
                 && (!plan.tag.maxVotes || r.votes <= plan.tag.maxVotes)
@@ -408,7 +408,7 @@ async function loadTasteRows(limit = 6, discoverType, allowOwned = false, filter
     }
     return [...rows.values()]
         .filter(row => row.items.length >= (discoverType ? 1 : 4))
-        .map(row => ({ kicker: 'Вы любите', title: row.tag.label, tagId: row.tag.id, items: row.items.slice(0, 20) }));
+        .map(row => ({ kicker: 'Вы любите', title: row.tag.label, tagId: row.tag.id, items: row.items.slice(0, 20 * pages) }));
 }
 
 // Подборка из всех тем по очереди — для «Для вас», пока оценок мало

@@ -757,6 +757,7 @@ function renderAccount() {
             <a class="account-row" href="?view=discover" data-nav><span>⚡</span>Быстро добавить и оценить<i>›</i></a>
             <a class="account-row" href="?view=recs" data-nav><span>✨</span>Рекомендации<i>›</i></a>
             <a class="account-row" href="?view=tastes" data-nav><span>🏷</span>Мои интересы<i>›</i></a>
+            ${mine ? '<button type="button" class="account-row" data-rec-settings><span aria-hidden="true">⚙</span>Настройки рекомендаций<i aria-hidden="true">›</i></button>' : ''}
         </div>
 
         <h3 class="account-heading">Админка</h3>
@@ -937,7 +938,7 @@ async function syncModal() {
     body.innerHTML = filmHtml(item);
     loadFilmBackdrop(item);
     fillSimilar(item);
-    if (item.tmdb_id && !item.publicCard) fillFilmMetadata(catalogKeyFor(item), token);
+    fillFilmMetadata(item, token);
 
     if (!item.details) {
         loadDetails(item)
@@ -1073,7 +1074,7 @@ async function saveFilmPatch(item, patch, message, control, watchLink = false) {
             $('modalBody').innerHTML = filmHtml(item);
             loadFilmBackdrop(item);
             fillSimilar(item);
-            if (item.tmdb_id) fillFilmMetadata(catalogKeyFor(item), filmModalToken);
+            fillFilmMetadata(item, filmModalToken);
             $('modalContent').scrollTop = scroll;
             $('modalBody').querySelector(control?.matches('[data-film-rating]') ? '[data-toggle-rating]'
                 : control?.matches('[data-watch-item]') ? '[data-watch-item]' : '[data-review-edit]')?.focus({ preventScroll: true });

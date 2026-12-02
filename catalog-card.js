@@ -162,19 +162,29 @@ function renderFilmCast(people) {
             return `<li><button type="button" class="film-cast-person" ${filmPersonAttributes(person)}>
                 <span class="film-cast-portrait" aria-hidden="true">
                     <span>${escapeHtml(initials)}</span>
-                    ${portrait ? `<img src="https://image.tmdb.org/t/p/w185${escapeHtml(portrait)}" alt="" loading="lazy" decoding="async">` : ''}
+                    ${portrait ? `<img src="https://image.tmdb.org/t/p/w185${escapeHtml(portrait)}" alt="" decoding="async" data-cast-photo>` : ''}
                 </span>
                 <strong>${escapeHtml(person.name)}</strong>
                 ${person.character ? `<span class="film-cast-character">${escapeHtml(person.character)}</span>` : ''}
             </button></li>`;
         }).join('')}</ul>`;
-    section.querySelectorAll('img').forEach(portrait => {
-        portrait.addEventListener('error', () => { portrait.hidden = true; }, { once: true });
-    });
 }
 
-async function fillFilmMetadata(key, token) {
+document.addEventListener('error', event => {
+    const portrait = event.target;
+    if (!(portrait instanceof HTMLImageElement) || !portrait.hasAttribute('data-cast-photo')) return;
+    if (portrait.dataset.retried) {
+        portrait.hidden = true;
+        return;
+    }
+    portrait.dataset.retried = '1';
+    portrait.src = imageProxySrc(portrait.src);
+}, true);
+
+async function fillFilmMetadata(item, token) {
     try {
+        const key = await filmCatalogKey(item);
+        if (!key || token !== filmModalToken) return;
         const details = await filmMetadata(key);
         if (token === filmModalToken) renderFilmMetadata(details);
     } catch {

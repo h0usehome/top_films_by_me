@@ -37,6 +37,24 @@ async function tmdbBatch(requests, signal) {
     return results || [];
 }
 
+async function tmdbPages(requests, pages) {
+    const first = await tmdbBatch(requests);
+    const extra = requests.flatMap((request, index) => {
+        const count = Math.min(pages, first[index]?.total_pages || 1);
+        return Array.from({ length: count - 1 }, (_, offset) => ({
+            index, request: { ...request, params: { ...request.params, page: offset + 2 } }
+        }));
+    });
+    for (let offset = 0; offset < extra.length; offset += 12) {
+        const chunk = extra.slice(offset, offset + 12);
+        const responses = await tmdbBatch(chunk.map(entry => entry.request)).catch(() => []);
+        chunk.forEach(({ index }, i) => {
+            if (responses[i]?.results && first[index]?.results) first[index].results.push(...responses[i].results);
+        });
+    }
+    return first;
+}
+
 function tmdbItem(raw, mt) {
     const date = raw.release_date || raw.first_air_date || '';
     const item = {
@@ -488,27 +506,45 @@ function genreAffinity(genres, weights) {
     return ids.length ? ids.reduce((sum, g) => sum + weights.get(g), 0) / ids.length : 0;
 }
 
-// У записей, добавленных вручную, нет id TMDB — находим по названию и году и запоминаем
+function filmCatalogMatches(item) {
+    item.catalogMatchesRequest ||= tmdbSearchMulti(item.title, 'ru-RU').then(candidates => {
+        const title = normalizeSearch(item.title);
+        return candidates.filter(result => {
+            const year = (result.release_date || result.first_air_date || '').slice(0, 4);
+            return (!item.year || year === String(item.year))
+                && [result.title, result.name, result.original_title, result.original_name].some(name => normalizeSearch(name) === title);
+        });
+    }).catch(error => { delete item.catalogMatchesRequest; throw error; });
+    return item.catalogMatchesRequest;
+}
+
+async function filmCatalogKey(item) {
+    const key = catalogKeyFor(item);
+    if (key) return key;
+    if (!item.year) return null;
+    const candidates = await filmCatalogMatches(item);
+    const matches = candidates.filter(result => {
+        const type = (result.genre_ids || []).includes(16) ? 'cartoons' : result.media_type === 'tv' ? 'series' : 'movies';
+        return type === item.type;
+    });
+    return matches.length === 1 ? `${matches[0].media_type}:${matches[0].id}` : null;
+}
+
 async function fillSimilar(item) {
     const section = $('filmSimilar');
     if (!section) return;
-    const preferredType = item.tmdb_type || (item.type === 'series' ? 'tv' : 'movie');
     item.similarRequest ||= (async () => {
-        let id = item.tmdb_id;
-        let mediaType = preferredType;
-        if (!id) {
-            const candidates = await tmdbSearchMulti(item.title, 'ru-RU');
-            const match = rankTmdbResults(candidates, preferredType, item.year).find(result =>
-                result.media_type === preferredType
-                && [result.title, result.name, result.original_title, result.original_name]
-                    .some(title => normalizeSearch(title) === normalizeSearch(item.title))
-                && (!item.year || String(item.year) === (result.release_date || result.first_air_date || '').slice(0, 4)));
+        let key = await filmCatalogKey(item);
+        if (!key) {
+            const type = item.type === 'series' ? 'tv' : 'movie';
+            const candidates = await filmCatalogMatches(item);
+            const match = rankTmdbResults(candidates, type, item.year).find(result => result.media_type === type);
             if (!match) return [];
-            id = match.id;
-            mediaType = match.media_type;
+            key = `${match.media_type}:${match.id}`;
         }
+        const [mediaType, id] = key.split(':');
         const results = await tmdbGet(`${mediaType}/${id}/recommendations`, { language: 'ru-RU' });
-        return browseItems(results, mediaType).filter(result => result.mt === mediaType && result.id !== id);
+        return browseItems(results, mediaType).filter(result => result.mt === mediaType && result.id !== Number(id));
     })();
     try {
         const similar = (await item.similarRequest).filter(result => !hiddenRecommendations().has(result.key)).slice(0, 10);

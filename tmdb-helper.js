@@ -119,7 +119,9 @@ async function tmdbDetails(id, mediaType) {
     const directors = mediaType === 'tv'
         ? (ru.created_by || []).map(p => p.name)
         : crew.filter(c => c.job === 'Director').map(c => c.name);
-    const actors = (ru.aggregate_credits?.cast || ru.credits?.cast || []).slice(0, 12);
+    const castCredits = ru.credits?.cast || [];
+    const actors = (ru.aggregate_credits?.cast?.length ? ru.aggregate_credits.cast : castCredits).slice(0, 12);
+    const castPortraits = new Map(castCredits.filter(person => person.profile_path).map(person => [person.id, person.profile_path]));
     const creators = (ru.created_by || []).map(({ id, name }) => ({ id, name, role: 'creator' }));
     const directorsWithIds = (ru.aggregate_credits?.crew || crew)
         .filter(person => person.job === 'Director' || person.jobs?.some(job => job.job === 'Director'))
@@ -151,7 +153,7 @@ async function tmdbDetails(id, mediaType) {
             id: person.id,
             name: person.name,
             role: 'actor',
-            portrait: person.profile_path,
+            portrait: person.profile_path || castPortraits.get(person.id),
             character: person.character || person.roles?.[0]?.character || ''
         })),
         vote: ru.vote_count > 0 ? Math.round(ru.vote_average * 10) / 10 : null,

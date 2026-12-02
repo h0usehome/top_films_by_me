@@ -168,7 +168,7 @@ html.tg .header .back-btn { display: none; }
 
 .tabbar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 200;
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(84px, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
     height: calc(var(--tabbar-h) + var(--safe-bottom));
     padding: 0 calc(4px + var(--safe-right)) var(--safe-bottom) calc(4px + var(--safe-left));
     background: #121217; border-top: 1px solid var(--border);
@@ -177,6 +177,7 @@ html.tg .header .back-btn { display: none; }
     min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: 4px; color: var(--muted); font-size: clamp(11px, 3vw, 13px); font-weight: 600; white-space: nowrap;
 }
+.tabbar a[data-key="recs"] { font-size: clamp(9px, 2.55vw, 13px); }
 .tabbar a svg { width: 22px; height: 22px; }
 .tabbar a.active { color: #ff5059; }
 .tabbar a.active .avatar-tab { box-shadow: 0 0 0 2px var(--primary); }
@@ -331,6 +332,7 @@ html.tg .header .back-btn { display: none; }
     display: flex; align-items: center; gap: 14px;
     min-height: 52px; padding: 0 16px; font-size: 15px; font-weight: 600;
 }
+.account-menu button.account-row { width: 100%; text-align: left; }
 .account-row + .account-row { border-top: 1px solid var(--border); }
 .account-row span { width: 24px; text-align: center; font-size: 18px; }
 .account-row i { margin-left: auto; color: var(--muted); font-style: normal; font-size: 22px; }
@@ -1095,21 +1097,51 @@ html.tg .header .back-btn { display: none; }
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0 .85rem;
-    border-bottom: 1px solid var(--detail-rule);
+    justify-content: space-between;
+    gap: .5rem .85rem;
     margin-bottom: .9rem;
 }
-.search-type, .search-filter-toggle, .search-category-nav button {
-    min-height: 42px;
-    text-align: left;
-    font-size: .82rem;
-    color: var(--detail-muted);
+.search-media {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 clamp(.55rem, 2.1vw, .95rem);
+    border-bottom: 1px solid var(--detail-rule);
 }
-.search-type { border-bottom: 2px solid transparent; }
+.search-type, .search-filter-toggle {
+    min-height: 42px;
+    font-size: .82rem;
+    white-space: nowrap;
+}
+.search-type { border-bottom: 2px solid transparent; color: var(--detail-muted); }
 .search-type[aria-pressed="true"] { border-color: var(--detail-ink); color: var(--text); }
-.search-type:hover, .search-filter-toggle:hover, .search-category-nav button:hover { color: var(--text); }
-.search-filter-toggle { margin-inline-start: auto; color: var(--text); }
-.search-filter-toggle[aria-expanded="true"], .search-category-nav [aria-pressed="true"] { color: var(--detail-ink); }
+.search-type:hover { color: var(--text); }
+.search-filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .32rem;
+    padding-inline: .62rem;
+    border: 1px solid #59525d;
+    border-radius: 6px;
+}
+.search-filter-toggle[aria-expanded="true"] { border-color: var(--detail-ink); color: var(--detail-ink); }
+.search-filter-toggle span {
+    min-width: 1.1rem;
+    padding-inline: .18rem;
+    border-radius: 3px;
+    background: var(--detail-ink);
+    color: var(--bg);
+    text-align: center;
+    font-weight: 700;
+}
+.search-results-status {
+    scroll-margin-top: calc(72px + var(--safe-top));
+    color: var(--text);
+    font-size: .94rem;
+    font-weight: 700;
+}
+.search-results-status:not(:empty) { margin-block: .75rem .5rem; }
+
 .search-discovery { display: grid; gap: 1.35rem; margin-block: 1.15rem; }
 .catalog-search .search-discovery section { min-width: 0; margin: 0; }
 .search-discovery h2 { margin-bottom: .7rem; }
@@ -1167,8 +1199,39 @@ html.tg .header .back-btn { display: none; }
     padding-inline: .8rem;
     margin-bottom: .75rem;
 }
-.search-category-nav { display: flex; flex-wrap: wrap; gap: 0 1rem; border-block: 1px solid var(--detail-rule); }
+.catalog-filter-panel {
+    padding: .85rem;
+    background: var(--surface);
+    border: 1px solid var(--detail-rule);
+    border-radius: 8px;
+}
+.catalog-filter-panel h2 { margin-bottom: .65rem; }
+.catalog-filter-panel h3 { margin-top: 1rem; font-size: .88rem; color: var(--detail-muted); }
+.search-category-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .4rem;
+}
+.search-category-nav button {
+    min-width: 0;
+    min-height: 44px;
+    padding: .3rem .2rem;
+    border: 1px solid #4a4551;
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: clamp(.77rem, 3vw, .9rem);
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+.search-category-nav button:hover { border-color: var(--detail-ink); }
+.search-category-nav [aria-pressed="true"] {
+    background: var(--detail-ink);
+    border-color: var(--detail-ink);
+    color: var(--bg);
+}
 .search-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1rem; }
+.catalog-filter-panel .search-choices { max-height: 42dvh; overflow-y: auto; overscroll-behavior-y: contain; padding: .15rem; }
 .search-choices .search-option { font-size: .86rem; }
 .search-choices-people { grid-template-columns: minmax(0, 1fr); }
 .search-person-input { margin-top: .65rem; width: min(100%, 340px); }
@@ -1176,4 +1239,19 @@ html.tg .header .back-btn { display: none; }
 @media (min-width: 1024px) {
     .search-discovery { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: clamp(1.5rem, 4vw, 4rem); max-width: 58rem; }
     .search-history { max-width: 30rem; }
+    .search-category-nav { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@media (max-width: 360px) {
+    .tabbar a { font-size: 10px; }
+    .search-nav { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .search-media { justify-content: space-between; column-gap: .5rem; }
+    .search-type, .search-filter-toggle { font-size: .75rem; }
+    .search-filter-toggle { justify-self: end; }
+    .search-category-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #catalogResults .grid { --card-min: 128px; }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+    #search, #catalogQuery, .search-person-input { font-size: 16px; }
 }

@@ -497,23 +497,33 @@ function renderCatalogSearch() {
     </form>
     <div class="catalog-suggestions" hidden></div>
     <div class="search-nav">
-        ${[['all','Все'], ...Object.entries(DISCOVER_TYPES).map(([id, entry]) => [id, entry.label])]
-            .map(([id, name]) => `<button type="button" data-search-type="${id}" class="search-type" aria-pressed="${view.type === id}">${name}</button>`).join('')}
-        <button type="button" class="search-filter-toggle" data-search-filters aria-expanded="false">Фильтры</button>
+        <div class="search-media" role="group" aria-label="Тип произведения">${[['all','Все'], ...Object.entries(DISCOVER_TYPES).map(([id, entry]) => [id, entry.label])]
+            .map(([id, name]) => `<button type="button" data-search-type="${id}" class="search-type" aria-pressed="${view.type === id}">${name}</button>`).join('')}</div>
+        <button type="button" class="search-filter-toggle" data-search-filters aria-expanded="false"
+            aria-controls="catalogFilters">Фильтры <span data-filter-count hidden></span></button>
     </div>
-    <section class="catalog-filter-panel" hidden></section>
+    <section class="catalog-filter-panel" id="catalogFilters" aria-label="Фильтры каталога" hidden></section>
+    <div class="search-results-status" id="catalogResultStatus" role="status" aria-atomic="true" tabindex="-1"></div>
     <div id="catalogResults"></div>`;
     const form = grid.querySelector('form');
     const input = $('catalogQuery');
     const region = $('catalogResults');
-    const menu = grid.querySelector('.catalog-filter-panel');
+    const menu = $('catalogFilters');
+    const filterToggle = grid.querySelector('[data-search-filters]');
     const suggestions = grid.querySelector('.catalog-suggestions');
     let timer;
     let suggestController;
+    const closeFilters = () => {
+        menu.hidden = true;
+        view.personSuggestion?.abort();
+        menu.replaceChildren();
+        filterToggle.setAttribute('aria-expanded', 'false');
+    };
     const submit = (query, manual) => {
         clearTimeout(timer);
         suggestController?.abort();
         suggestions.hidden = true;
+        closeFilters();
         const newQuery = query.trim() !== view.submitted;
         if (manual) { view.manual = manual; clearQueryIntent(view); }
         view.q = view.submitted = query.trim();
@@ -572,20 +582,33 @@ function renderCatalogSearch() {
         if (view.intent?.unresolved) view.intent.unresolved = false;
         if (view.intent?.people?.length) view.intent.people = [];
         if (view.submitted) rememberSearch(view);
+        closeFilters();
+        clearTimeout(timer);
+        suggestController?.abort();
+        suggestions.hidden = true;
+        input.blur();
         executeCatalogSearch(view, region);
+        const status = $('catalogResultStatus');
+        status.focus({ preventScroll: true });
+        const position = status.getBoundingClientRect();
+        if (position.top < $('header').getBoundingClientRect().bottom
+                || position.bottom > (window.visualViewport?.height || innerHeight) * .55) {
+            status.scrollIntoView({ block: 'start' });
+        }
     };
     const selectCategory = key => {
         view.category = key;
-        const toggle = grid.querySelector('[data-search-filters]');
-        toggle.setAttribute('aria-expanded', 'true');
+        filterToggle.setAttribute('aria-expanded', 'true');
         menu.hidden = false;
         populateCategory(view, menu, add);
+        paintSearchResults(view, region);
+        menu.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     };
-    grid.querySelector('[data-search-filters]').onclick = () => {
+    filterToggle.onclick = () => {
         if (menu.hidden) selectCategory(view.category || 'genre');
         else {
-            menu.hidden = true;
-            grid.querySelector('[data-search-filters]').setAttribute('aria-expanded', 'false');
+            closeFilters();
+            paintSearchResults(view, region);
         }
     };
     grid.querySelectorAll('[data-search-type]').forEach(button => {
@@ -639,8 +662,12 @@ function populateCategory(view, menu, onChoice) {
             return makeChip(kind, year, `${year}-е`);
         }) : [];
     const person = kind === 'actor' || kind === 'director';
-    menu.innerHTML = `<nav class="search-category-nav" aria-label="Категории поиска">${searchCategories.map(([key,name]) =>
+    view.personSuggestion?.abort();
+    const categoryName = searchCategories.find(([key]) => key === kind)[1];
+    menu.innerHTML = `<h2>Категории фильтров</h2>
+        <nav class="search-category-nav" aria-label="Категории фильтров">${searchCategories.map(([key,name]) =>
         `<button type="button" data-search-category="${key}" aria-pressed="${key === kind}">${name}</button>`).join('')}</nav>
+        <h3>${categoryName}</h3>
         ${person ? '<input class="select search-person-input" type="search" aria-label="Имя человека" placeholder="Имя или фамилия">' : ''}
         <div class="search-choices${person ? ' search-choices-people' : ''}" data-search-choices>${options.map(searchChoice).join('')}</div>`;
     menu.onclick = event => {
@@ -648,6 +675,7 @@ function populateCategory(view, menu, onChoice) {
         if (category) {
             view.category = category.dataset.searchCategory;
             populateCategory(view, menu, onChoice);
+            menu.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
             return;
         }
         const button = event.target.closest('[data-search-choice]');
@@ -658,13 +686,13 @@ function populateCategory(view, menu, onChoice) {
     const input = menu.querySelector('input');
     const results = menu.querySelector('[data-search-choices]');
     let timer, controller;
-    input.focus();
     input.oninput = () => {
         clearTimeout(timer);
         controller?.abort();
         const q = input.value.trim();
         if (q.length < 2) { results.innerHTML = ''; return; }
         timer = setTimeout(async () => {
+            if (!input.isConnected || menu.hidden) return;
             view.personSuggestion = controller = new AbortController();
             const signal = controller.signal;
             try {
@@ -681,7 +709,16 @@ function populateCategory(view, menu, onChoice) {
 
 function paintSearchResults(view, region) {
     const filters = filtersFor(view);
+    const searchStatus = $('catalogResultStatus');
+    const filterCount = document.querySelector('[data-filter-count]');
+    filterCount.hidden = !filters.length;
+    filterCount.textContent = filters.length;
     if (!view.submitted && !filters.length) {
+        searchStatus.textContent = '';
+        if (!$('catalogFilters').hidden) {
+            region.replaceChildren();
+            return;
+        }
         const history = searchHistory(view);
         region.innerHTML = `
             ${history.length ? `<section class="search-history">
@@ -705,9 +742,12 @@ function paintSearchResults(view, region) {
         return;
     }
     const intent = view.intent;
-    const status = view.error ? (navigator.onLine ? 'Не удалось загрузить выдачу. Поиск людей и фильмографии требуют доступности сервиса.' : 'Нет подключения.')
-        : view.partial ? 'Часть каталога не ответила.'
-        : !view.loading && !view.results.length ? (view.more ? 'На этой странице совпадений нет.' : 'Ничего не найдено. Попробуйте изменить запрос или снять фильтр.') : '';
+    const amount = view.results.length;
+    const status = view.loading ? (amount ? 'Загружаем ещё…' : 'Ищем по каталогу…')
+        : view.error ? (navigator.onLine ? 'Не удалось загрузить результаты.' : 'Нет подключения.')
+        : amount ? `Показано ${amount} ${plural(amount, 'результат', 'результата', 'результатов')}`
+        : view.more ? 'На этой странице совпадений нет.' : 'Ничего не найдено. Попробуйте изменить запрос или снять фильтр.';
+    if (searchStatus.textContent !== status) searchStatus.textContent = status;
     const retry = view.error || view.partial ? '<button type="button" class="btn-ghost" data-search-retry>Повторить</button>' : '';
     const notice = intent?.unsupported ? '<p class="muted">Исключения по словам пока не поддерживаются. Показаны совпадения по названию.</p>'
         : intent?.unresolved ? '<p class="muted">Уточните остаток запроса или выберите подходящего человека.</p>'
@@ -720,7 +760,8 @@ function paintSearchResults(view, region) {
         ${intent?.people?.length ? `<div class="search-choices search-choices-people">${intent.people.map(chip =>
             searchOption(`data-search-person="${escapeHtml(chipKey(chip))}"`, chip.label, chip.kind === 'director' ? 'Режиссёр' : 'Актёр')
         ).join('')}</div>` : ''}
-        ${status ? `<p role="status">${status} ${retry}</p>` : ''}
+        ${view.partial && !view.error && !view.loading ? '<p class="muted">Часть каталога не ответила.</p>' : ''}
+        ${!view.loading ? retry : ''}
         <div class="grid">${view.results.map(item => { dcSeen.set(item.key, item); return tcard(item); }).join('')}
         ${view.loading ? dcSkeleton(view.results.length ? 3 : 8) : ''}</div>
         ${view.more && !view.loading && !view.error && !view.partial ? '<button type="button" class="btn-pill" data-search-more>Показать ещё</button>' : ''}`;
