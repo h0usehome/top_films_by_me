@@ -22,16 +22,20 @@
     <link rel="preconnect" href="https://image.tmdb.org">
     <link rel="preconnect" href="https://avatars.mds.yandex.net">
     <meta name="format-detection" content="telephone=no">
-    <link rel="stylesheet" href="style.css?v=film-share-1">
+    <link rel="stylesheet" href="style.css?v=collection-update-2">
     <script src="config.js" defer></script>
     <script src="common.js" defer></script>
     <script src="tg.js?v=film-share-1" defer></script>
-    <script src="tmdb-helper.js" defer></script>
+    <script src="tmdb-helper.js?v=2" defer></script>
     <script src="taste-icons.js?v=1" defer></script>
-    <script src="tastes.js?v=taste-cloud-3" defer></script>
-    <script src="discover.js?v=film-share-1" defer></script>
+    <script src="tastes.js?v=collection-update-1" defer></script>
+    <script src="discover.js?v=collection-update-1" defer></script>
+    <script src="catalog-card.js?v=2" defer></script>
+    <script src="collections.js?v=1" defer></script>
+    <script src="recommendations.js?v=1" defer></script>
+    <script src="catalog-search.js?v=2" defer></script>
     <script src="share-dialog.js?v=2" defer></script>
-    <script src="app.js?v=film-share-1" defer></script>
+    <script src="app.js?v=collection-update-2" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#contentGrid">К содержимому</a>
@@ -39,10 +43,11 @@
     <nav class="sidebar" id="sidebar" aria-label="Разделы">
         <div class="brand">MY<span>COLLECTION</span></div>
         <div class="brand-owner" id="brandOwner"></div>
-        <a class="nav-item" href="./" data-nav data-key="main">Главная</a>
-        <a class="nav-item" href="?view=account" data-nav data-key="account">Аккаунт и настройки</a>
-        <a class="nav-item" href="?view=recs" data-nav data-key="recs">✨ Рекомендации</a>
-        <a class="nav-item" href="?view=discover" data-nav data-key="discover">➕ Добавить фильмы</a>
+        <a class="nav-item" href="./" data-nav data-key="main" data-also="watch movies series cartoons">Главная</a>
+        <a class="nav-item" href="?view=discover" data-nav data-key="discover" data-personal>Поиск</a>
+        <a class="nav-item" href="?view=recs" data-nav data-key="recs" data-personal>Рекомендации</a>
+        <a class="nav-item" href="?view=collections" data-nav data-key="collections" data-also="top100 best new recent rewatch list">Подборки</a>
+        <a class="nav-item" href="?view=account" data-nav data-key="account" data-also="tastes" data-personal>Профиль</a>
 
         <h3>Категории</h3>
         <a class="nav-item" href="?view=movies" data-nav data-key="movies">Фильмы</a>
@@ -51,7 +56,6 @@
 
         <h3>Подборки</h3>
         <a class="nav-item" href="?view=watch" data-nav data-key="watch">Хочу посмотреть</a>
-        <a class="nav-item" href="?view=collections" data-nav data-key="collections">Все подборки</a>
         <a class="nav-item" href="?view=top100" data-nav data-key="top100">ТОП 100</a>
         <a class="nav-item" href="?view=best" data-nav data-key="best">Лучшее</a>
         <a class="nav-item" href="?view=new" data-nav data-key="new">Новинки</a>
@@ -110,9 +114,12 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9h-6v-6H9v6H3z"/></svg>Главная
         </a>
         <a href="?view=discover" data-nav data-key="discover" data-personal>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>Найти
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>Поиск
         </a>
-        <a href="?view=collections" data-nav data-key="collections" data-also="top100 best new recent rewatch list recs">
+        <a href="?view=recs" data-nav data-key="recs" data-personal aria-label="Рекомендации">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.6 6.1.9-4.4 4.2 1 6.1-5.3-2.9-5.3 2.9 1-6.1-4.4-4.2 6.1-.9z"/></svg>Для вас
+        </a>
+        <a href="?view=collections" data-nav data-key="collections" data-also="top100 best new recent rewatch list">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Подборки
         </a>
         <a href="?view=account" data-nav data-key="account" data-also="tastes" data-personal>
@@ -170,6 +177,16 @@
                     <button type="button" class="btn-pill" id="shareCopy">Скопировать ссылку</button>
                 </div>
             </footer>
+        </div>
+    </dialog>
+
+    <dialog class="share-dialog" id="collectionDialog" aria-labelledby="collectionDialogTitle">
+        <div class="share-panel">
+            <header class="share-header">
+                <h2 id="collectionDialogTitle"></h2>
+                <button type="button" class="modal-close" data-collection-close aria-label="Закрыть" autofocus>&times;</button>
+            </header>
+            <div class="share-scroll" id="collectionDialogBody"></div>
         </div>
     </dialog>
 

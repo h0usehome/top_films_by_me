@@ -21,10 +21,11 @@ const json = (body: unknown, status = 200) =>
 
 // Поиск и карточки — для админки; подборки, «похожие» и ключевые слова — для онбординга и рекомендаций
 const ALLOWED = [
-    /^search\/(multi|movie|tv|keyword)$/,
+    /^search\/(multi|movie|tv|keyword|person)$/,
     /^(movie|tv)\/\d+$/,
     /^(movie|tv)\/\d+\/(videos|recommendations)$/,
     /^(movie|tv)\/(popular|top_rated)$/,
+    /^person\/\d{1,10}\/combined_credits$/,
     /^trending\/(all|movie|tv)\/(day|week)$/,
     /^discover\/(movie|tv)$/,
     /^genre\/(movie|tv)\/list$/
@@ -34,7 +35,7 @@ const ALLOWED_PARAMS = [
     'region', 'sort_by', 'with_genres', 'without_genres', 'vote_count.gte', 'vote_average.gte', 'with_original_language',
     // теги интересов: темы (ключевые слова), годы, длительность, мини-сериалы
     'with_keywords', 'without_keywords', 'with_origin_country', 'with_type', 'with_runtime.gte', 'with_runtime.lte',
-    'primary_release_date.gte', 'primary_release_date.lte', 'first_air_date.gte', 'first_air_date.lte'
+    'vote_count.lte', 'primary_release_date.gte', 'primary_release_date.lte', 'first_air_date.gte', 'first_air_date.lte'
 ];
 const BATCH_LIMIT = 12;
 

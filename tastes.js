@@ -159,7 +159,7 @@ function ensureTastes(refresh = false) {
             tastes.state = row ? 'set' : 'missing';
             rememberTastes();
             // Изменились на другом устройстве — перерисуем
-            if (refresh && before !== `${tastes.state}:${tastes.tags.join(',')}`) { recsMemo = null; rerenderView(); }
+            if (refresh && before !== `${tastes.state}:${tastes.tags.join(',')}`) { invalidateRecommendations(); rerenderView(); }
         } catch (err) {
             console.warn('Интересы недоступны:', err.message);
             if (tastes.owner === owner && !refresh) tastes.state = 'unavailable';
@@ -188,7 +188,7 @@ async function saveTastes(tags) {
     tastes.tags = tags;
     tastes.state = 'set';
     rememberTastes();
-    recsMemo = null;
+    invalidateRecommendations();
 }
 
 // ---------- Экран выбора ----------
@@ -309,15 +309,15 @@ function keywordCache() {
 }
 
 // Названия ключевых слов → id TMDB (точное совпадение; 0 — не нашлось)
-async function resolveKeywords(names) {
+async function resolveKeywords(names, signal) {
     const cache = keywordCache();
     const missing = [...new Set(names)].filter(n => !(n in cache));
     for (let i = 0; i < missing.length; i += 12) {
         const chunk = missing.slice(i, i + 12);
-        const results = await tmdbBatch(chunk.map(query => ({ path: 'search/keyword', params: { query } })));
+        const results = await tmdbBatch(chunk.map(query => ({ path: 'search/keyword', params: { query } })), signal);
         chunk.forEach((name, idx) => {
             const exact = (results[idx]?.results || []).find(k => k.name.toLowerCase() === name.toLowerCase());
-            if (!results[idx]?.error) cache[name] = exact ? exact.id : 0;
+            if (results[idx] && !results[idx].error) cache[name] = exact ? exact.id : 0;
         });
     }
     try { localStorage.setItem(KEYWORD_CACHE, JSON.stringify(cache)); } catch { /* недоступно */ }
@@ -345,7 +345,7 @@ function tagRequests(tag, keywordIds, discoverType) {
         let mediaGenres = genres;
         if (mt === 'tv' && (discoverType || tag.mt?.length > 1)) {
             mediaGenres = genres.map(genre => discoverGenreId(genre, mt));
-            if (mediaGenres.some(genre => !DC_GENRES.tv.some(([id]) => id === genre) && !Object.hasOwn(TV_GENRE_MAP, genre))) return [];
+            if (mediaGenres.some(genre => !TV_DISCOVER_GENRES.has(genre) && !Object.hasOwn(TV_GENRE_MAP, genre))) return [];
         }
         if (discoverType === 'animation') mediaGenres = [...new Set([16, ...mediaGenres])];
         else if (discoverType && !mediaGenres.includes(16)) p.without_genres = 16;
@@ -359,7 +359,7 @@ function tagRequests(tag, keywordIds, discoverType) {
 }
 
 // Ряды по выбранным темам: до 6 тем, порядок меняется каждый день
-async function loadTasteRows(limit = 6, discoverType) {
+async function loadTasteRows(limit = 6, discoverType, allowOwned = false, filters = {}) {
     const picked = myTasteTags()
         .filter(tag => !discoverType || !tag.mt || tag.mt.some(mt => DISCOVER_TYPES[discoverType].media.includes(mt)))
         .map(tag => ({ tag, order: dailyRandom(`tag:${tag.id}`) }))
@@ -370,12 +370,15 @@ async function loadTasteRows(limit = 6, discoverType) {
     const keywordIds = await resolveKeywords(picked.flatMap(t => t.keywords || []));
     const plans = picked.flatMap(tag => tagRequests(tag, keywordIds, discoverType)).slice(0, 12);
     if (!plans.length) return [];
-    const results = await tmdbBatch(plans.map(p => p.request));
+    const results = await tmdbBatch(plans.map(({request, mt}) => ({
+        ...request, params: { ...request.params, ...filters[mt] }
+    })));
+    if (results.length !== plans.length || results.some(result => !result || result.error)) throw new Error('Интересы недоступны');
 
     const rows = new Map();
     for (const [idx, plan] of plans.entries()) {
         // Исключить язык в TMDB discover нельзя — отсекаем здесь (мультфильмы без аниме)
-        let list = cleanResults(results[idx], plan.mt, 20, true, plan.tag.minVotes)
+        let list = cleanResults(results[idx], plan.mt, 20, true, plan.tag.minVotes, allowOwned)
             .filter(r => (!plan.tag.notLang || r.lang !== plan.tag.notLang)
                 && (!plan.tag.notAnimation || !r.cartoon)
                 && (!plan.tag.maxVotes || r.votes <= plan.tag.maxVotes)

@@ -1,8 +1,8 @@
 const VIEW_TITLES = {
     main: 'Главная', movies: 'Фильмы', series: 'Сериалы', cartoons: 'Мультфильмы',
     top100: 'ТОП 100', new: 'Новинки', recent: 'Недавно добавлено', rewatch: 'Пересматриваем любимое',
-    best: 'Лучшее', collections: 'Подборки', account: 'Аккаунт',
-    discover: 'Добавить фильмы', recs: 'Рекомендации', tastes: 'Мои интересы', watch: 'Хочу посмотреть'
+    best: 'Лучшее', collections: 'Подборки', 'personal-list': 'Подборка', account: 'Профиль',
+    discover: 'Поиск', recs: 'Рекомендации', tastes: 'Мои интересы', watch: 'Хочу посмотреть'
 };
 // Готовые подборки на вкладке «Подборки» (свои списки добавляются следом)
 const COLLECTIONS = [
@@ -50,7 +50,16 @@ async function api(path, options = {}) {
         const error = await res.json().catch(() => null);
         throw Object.assign(new Error(`Supabase: ${res.status} ${error?.message || res.statusText}`), { code: error?.code });
     }
-    return res.json();
+    return res.status === 204 ? null : res.json();
+}
+
+function collectionItemRequest(path, fields, options) {
+    const route = `${path}${path.includes('?') ? '&' : '?'}select=${fields}`;
+    if (!options.token) return api(route, options);
+    return api(`${route},personal_only`, options).catch(error => {
+        if (error.code !== '42703') throw error;
+        return api(route, options);
+    });
 }
 
 async function fetchProfile(column, value) {
@@ -123,7 +132,8 @@ async function switchCollection(handle) {
     const token = ++loadToken;
     const profile = await fetchProfile('handle', handle);
     if (!profile) throw Object.assign(new Error('not found'), { notFound: true });
-    const rows = await api(`collection?select=${LIST_FIELDS}&owner_id=eq.${profile.id}`);
+    const accessToken = me?.id === profile.id ? await myToken() : null;
+    const rows = await collectionItemRequest(`collection?owner_id=eq.${profile.id}`, LIST_FIELDS, { token: accessToken });
     if (token !== loadToken) return false;
     owner = profile;
     items = rows;
@@ -205,17 +215,26 @@ function avatarHtml(p, cls = '') {
 function stateFromUrl(search = location.search) {
     const p = new URLSearchParams(search);
     const list = p.get('list');
-    const view = list === WANT_LIST ? 'watch' : list ? 'list' : (VIEW_TITLES[p.get('view')] ? p.get('view') : 'main');
+    const collection = p.get('collection');
+    const privateList = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(collection || '');
+    const view = privateList ? 'personal-list' : list === WANT_LIST ? 'watch' : list ? 'list'
+        : (Object.hasOwn(VIEW_TITLES, p.get('view')) ? p.get('view') : 'main');
+    const person = p.get('person') || '';
+    const personFilter = view === 'discover' && /^(actor|director|creator):[1-9]\d{0,9}$/.test(person) ? person : null;
     const u = (p.get('u') || '').toLowerCase();
     const filmType = p.get('film_type');
     return {
         view,
+        personFilter,
+        personName: personFilter ? (p.get('person_name') || '').slice(0, 100) : '',
+        collection: privateList ? collection : null,
         list: view === 'list' ? list : null,
         type: ['main', 'watch'].includes(view) && Object.hasOwn(WATCH_TYPES, p.get('type')) ? p.get('type') : 'all',
         q: p.get('q') || '',
         genre: p.get('genre') || 'all',
         sort: p.get('sort') || 'default',
         film: p.get('film') || null,
+        catalog: /^(movie|tv):[1-9]\d{0,9}$/.test(p.get('catalog') || '') ? p.get('catalog') : null,
         filmType: ['movies', 'series', 'cartoons'].includes(filmType) ? filmType : null,
         u: /^[a-z0-9_]{3,32}$/.test(u) ? u : null
     };
@@ -225,11 +244,17 @@ function urlFor(s) {
     const p = new URLSearchParams();
     if (s.u) p.set('u', s.u);
     if (s.view === 'list' && s.list) p.set('list', s.list);
+    else if (s.view === 'personal-list' && s.collection) p.set('collection', s.collection);
     else if (s.view !== 'main') p.set('view', s.view);
     if (['main', 'watch'].includes(s.view) && s.type && s.type !== 'all') p.set('type', s.type);
     if (s.q) p.set('q', s.q);
+    if (s.view === 'discover' && s.personFilter) {
+        p.set('person', s.personFilter);
+        if (s.personName) p.set('person_name', s.personName);
+    }
     if (s.genre !== 'all') p.set('genre', s.genre);
     if (s.sort !== 'default') p.set('sort', s.sort);
+    if (s.catalog) p.set('catalog', s.catalog);
     if (s.film) {
         p.set('film', s.film);
         if (s.filmType) p.set('film_type', s.filmType);
@@ -247,7 +272,10 @@ function absoluteUrl(s) {
 }
 
 function viewKey(s) {
-    return s.view === 'list' ? `list:${s.list}` : s.view;
+    if (s.view === 'list') return `list:${s.list}`;
+    if (s.view === 'personal-list') return `personal-list:${s.collection}`;
+    if (s.view === 'discover' && s.personFilter) return `discover:${s.personFilter}`;
+    return s.view;
 }
 
 function go(next, mode = 'push', historyState = {}) {
@@ -258,27 +286,72 @@ function go(next, mode = 'push', historyState = {}) {
     applyState(next);
 }
 
+const viewportSnapshots = new Map();
+let pendingViewport = null;
+
+function viewportKey(s) {
+    const suffix = s.view === 'recs' && isMine() ? recommendationType() : [s.q, s.type, s.genre, s.sort].join('|');
+    return `${me?.id || 'guest'}:${owner?.id || targetHandle(s)}:${viewKey(s)}:${suffix}`;
+}
+
+function rememberViewport(s) {
+    if (!$('contentGrid').dataset.ready) return;
+    const shelves = new Map([...$('contentGrid').querySelectorAll('[data-rec-row]')].map(row => [
+        row.dataset.recRow, row.querySelector('.home-row')?.scrollLeft || 0
+    ]));
+    viewportSnapshots.set(viewportKey(s), { scroll: window.scrollY, shelves });
+}
+
+function restoreViewport() {
+    const key = viewportKey(state);
+    if (pendingViewport !== key) return;
+    const snapshot = viewportSnapshots.get(key);
+    pendingViewport = null;
+    if (!snapshot) { window.scrollTo(0, 0); return; }
+    for (const section of $('contentGrid').querySelectorAll('[data-rec-row]')) {
+        const row = section.querySelector('.home-row');
+        if (row) row.scrollLeft = snapshot.shelves.get(section.dataset.recRow) || 0;
+    }
+    window.scrollTo(0, snapshot.scroll);
+}
+
 function applyState(next) {
     // Другая коллекция — сначала загружаем её
     if (owner && targetHandle(next) !== owner.handle) {
+        rememberViewport(state);
+        closeCollectionDialog();
         closeShareDialog();
-        state = { ...next, film: null };
+        state = { ...next, film: null, catalog: null };
+        syncModal();
         showSkeleton();
         closeSheet(true);
         switchCollection(targetHandle(next))
-            .then(ok => { if (ok) { $('contentGrid').dataset.ready = ''; state = { ...next, film: null, view: '_' }; applyState(next); } })
+            .then(ok => { if (ok) { $('contentGrid').dataset.ready = ''; state = { ...next, film: null, catalog: null, view: '_' }; applyState(next); } })
             .catch(err => showLoadError(err));
         return;
     }
 
     const prev = state;
+    const sectionChanged = viewKey(prev) !== viewKey(next) && !(isLibrary(prev) && isLibrary(next));
+    if (sectionChanged && prev.view !== '_') rememberViewport(prev);
+    if (prev.view === 'discover' && sectionChanged) {
+        const search = catalogSearchView(prev);
+        search.controller?.abort();
+        search.suggestion?.abort();
+        search.personSuggestion?.abort();
+        search.loading = false;
+    }
     state = next;
+    if (sectionChanged) pendingViewport = viewportKey(next);
     const viewChanged = viewKey(prev) !== viewKey(next) || prev.q !== next.q
         || prev.genre !== next.genre || prev.sort !== next.sort || prev.type !== next.type;
     if (viewChanged || !$('contentGrid').dataset.ready) renderView();
-    if (viewKey(prev) !== viewKey(next) && !(isLibrary(prev) && isLibrary(next))) window.scrollTo(0, 0);
-    if (prev.film !== next.film || prev.filmType !== next.filmType
-        || !$('modalOverlay').hidden !== Boolean(next.film)) syncModal();
+    if (sectionChanged) {
+        window.scrollTo(0, 0);
+        if (!['discover', 'recs', 'personal-list', 'list'].includes(next.view)) restoreViewport();
+    }
+    if (prev.film !== next.film || prev.filmType !== next.filmType || prev.catalog !== next.catalog
+        || !$('modalOverlay').hidden !== Boolean(next.film || next.catalog)) syncModal();
     notifyChange();
 }
 
@@ -292,15 +365,16 @@ const drawerOpen = () => document.body.classList.contains('drawer-open');
 const sheetOpen = () => $('sheetOverlay').classList.contains('active');
 
 function canGoBack() {
-    return shareDialogOpen() || sheetOpen() || trailerOpen() || Boolean(state.film) || drawerOpen() || state.view !== 'main' || Boolean(state.q);
+    return collectionDialogOpen() || shareDialogOpen() || sheetOpen() || trailerOpen() || Boolean(state.film || state.catalog) || drawerOpen() || state.view !== 'main' || Boolean(state.q);
 }
 
 // Закрываем верхнее окно перед переходом назад.
 function goBack() {
-    if (shareDialogOpen()) closeShareDialog();
+    if (collectionDialogOpen()) closeCollectionDialog();
+    else if (shareDialogOpen()) closeShareDialog();
     else if (sheetOpen()) closeSheet();
     else if (trailerOpen()) closeTrailer();
-    else if (state.film) closeFilm();
+    else if (state.film || state.catalog) closeFilm();
     else if (drawerOpen()) closeDrawer();
     else if (document.activeElement === $('search') && state.q) go({ ...state, q: '' }, 'replace');
     else if (state.view !== 'main' || state.q) go({ ...stateFromUrl(''), u: state.u, film: null });
@@ -321,6 +395,7 @@ function navigateTo(href, fromDrawer, personal) {
 }
 
 window.addEventListener('popstate', () => {
+    closeCollectionDialog();
     closeShareDialog();
     hideDrawer();
     closeSheet(true);
@@ -372,6 +447,16 @@ function renderView() {
         renderLibrary();
         return;
     }
+    if (state.view === 'list' && !state.q) {
+        grid.className = 'grid';
+        grid.innerHTML = itemsForView('list', state.list).map(item => card(item)).join('') || '<p class="empty-state">В подборке пока пусто.</p>';
+        renderLegacyCollection(grid, state.list);
+        return;
+    }
+    if (state.view === 'personal-list' && !state.q) {
+        renderPersonalCollection(grid);
+        return;
+    }
     if (state.view === 'collections' && !state.q) {
         renderCollections();
         return;
@@ -385,8 +470,8 @@ function renderView() {
         renderRecs();
         return;
     }
-    if (state.view === 'discover' && !state.q) {
-        renderDiscover();
+    if (state.view === 'discover') {
+        renderCatalogSearch();
         return;
     }
 
@@ -451,27 +536,31 @@ function renderLibrary() {
 
 function updateChrome() {
     const isMain = isLibrary(state) && !state.q;
-    const title = state.q ? `Поиск: «${state.q}»`
+    const title = state.q && state.view !== 'discover' ? `Поиск: «${state.q}»`
         : state.view === 'list' ? state.list
         : isMain && !isMine() && owner && owner.handle !== DEFAULT_HANDLE ? collectionTitle()
         : isMain ? 'Моя коллекция' : VIEW_TITLES[state.view];
     $('pageTitle').textContent = title;
-    if (!state.film) document.title = isMain ? collectionTitle() : `${title} — ${collectionTitle()}`;
+    if (!state.film && !state.catalog) document.title = isMain ? collectionTitle() : `${title} — ${collectionTitle()}`;
 
-    $('filtersBar').hidden = !state.q && ['watch', 'account', 'collections', 'discover', 'recs', 'tastes'].includes(state.view);
+    $('filtersBar').hidden = state.view === 'discover' || !state.q && ['watch', 'account', 'collections', 'personal-list', 'recs', 'tastes'].includes(state.view);
     $('backToMain').hidden = isMain;
     $('genreSelect').value = state.genre;
     $('sortSelect').value = state.sort;
 
     const search = $('search');
+    $('searchForm').hidden = state.view === 'discover';
+    const headerSearch = $('header').querySelector('[data-action="search"]');
+    if (headerSearch) headerSearch.hidden = state.view === 'discover';
     if (document.activeElement !== search) search.value = state.q;
-    $('header').classList.toggle('search-open', Boolean(state.q) || $('header').classList.contains('search-focus'));
+    $('header').classList.toggle('search-open', state.view !== 'discover' && (Boolean(state.q) || $('header').classList.contains('search-focus')));
 
-    const key = viewKey(state);
+    const key = state.view === 'discover' ? 'discover' : viewKey(state);
     document.querySelectorAll('[data-key]').forEach(el => {
         // Вкладка «Подборки» подсвечена и внутри подборки или своего списка
         const also = (el.dataset.also || '').split(' ');
-        const active = el.dataset.key === key || Boolean(key && (also.includes(key) || (key.startsWith('list:') && also.includes('list'))));
+        const primary = el.closest('.tabbar') || el.hasAttribute('data-also');
+        const active = (el.dataset.key === key && (!el.closest('#sidebar') || primary || !document.querySelector(`#sidebar [data-also~="${CSS.escape(key)}"]`))) || Boolean(key && (also.includes(key) || ((key.startsWith('list:') || key.startsWith('personal-list:')) && also.includes('list'))));
         el.classList.toggle('active', active);
         if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
     });
@@ -588,7 +677,7 @@ function renderGenreOptions(source = items) {
 // ---------- Подборки ----------
 
 function collectionTile(href, emoji, title, hint, list) {
-    const covers = list.slice(0, 3);
+    const covers = list.filter(item => item.poster).slice(0, 3);
     return `
         <a class="coll-tile" href="${escapeHtml(href)}" data-nav>
             <span class="coll-covers" aria-hidden="true">
@@ -615,18 +704,15 @@ function renderCollections() {
         const list = itemsForView('list', name);
         return collectionTile(urlFor({ ...base, view: 'list', list: name }), '📌', name, `${list.length} ${plural(list.length, 'запись', 'записи', 'записей')}`, list);
     });
-    const personal = isMine() ? [
-        collectionTile(urlFor({ ...base, view: 'recs' }), '✨', 'Рекомендации', 'Подобрано по вашим оценкам', []),
-        collectionTile(urlFor({ ...base, view: 'discover' }), '➕', 'Добавить фильмы', 'Популярное и поиск — оценка в одно касание', [])
-    ] : [];
     grid.innerHTML = `
-        ${personal.length ? `<h2 class="coll-heading">Для вас</h2><div class="coll-grid">${personal.join('')}</div>` : ''}
         <h2 class="coll-heading">Готовые подборки</h2>
         <div class="coll-grid">${ready.join('') || '<div class="empty-state">Пока пусто.</div>'}</div>
-        <h2 class="coll-heading">${isMine() ? 'Мои списки' : 'Списки'}</h2>
-        <div class="coll-grid">${own.join('') || `<div class="empty-state">${isMine()
-            ? 'Своих списков пока нет. <br><a class="btn-pill" href="lists.html">🗂️ Создать список</a>'
-            : 'Своих списков пока нет.'}</div>`}</div>`;
+        <div class="collection-tools">
+            <h2 class="coll-heading">${isMine() ? 'Мои подборки' : 'Списки'}</h2>
+            ${isMine() ? '<button type="button" class="btn-pill" data-personal-create>Создать подборку</button>' : ''}
+        </div>
+        <div class="coll-grid" id="personalCollections">${isMine() ? '<div class="skeleton"></div>' : own.join('') || '<p class="empty-state">Своих списков пока нет.</p>'}</div>`;
+    if (isMine()) renderPersonalCollections($('personalCollections'), customLists().filter(name => name !== WANT_LIST));
 }
 
 // ---------- Аккаунт ----------
@@ -789,7 +875,7 @@ const findItem = (id) => items.find(i => String(i.id) === String(id));
 
 function openFilm(id) {
     lastFocus = document.activeElement;
-    go({ ...state, film: String(id), filmType: null }, 'push', { film: true });
+    go({ ...state, catalog: null, film: String(id), filmType: null }, 'push', { film: true });
 }
 
 function closeFilm() {
@@ -798,22 +884,22 @@ function closeFilm() {
         return;
     }
     if (history.state && history.state.film) history.back();
-    else go({ ...state, film: null }, 'replace', { film: false });
+    else go({ ...state, film: null, catalog: null }, 'replace', { film: false });
 }
 
 async function syncModal() {
     const overlay = $('modalOverlay');
     const token = ++filmModalToken;
-    const { film, filmType } = state;
+    const { film, filmType, catalog } = state;
     closeShareDialog();
     publicFilm = null;
-    if (!film) {
+    if (!film && !catalog) {
         if (overlay.hidden) return;
         overlay.classList.remove('active');
-        setTimeout(() => { if (!state.film) overlay.hidden = true; }, 200);
+        setTimeout(() => { if (!state.film && !state.catalog) overlay.hidden = true; }, 200);
         unlockScroll();
         updateChrome();
-        if (lastFocus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
+        restoreFilmFocus();
         return;
     }
 
@@ -824,6 +910,8 @@ async function syncModal() {
     $('modalContent').scrollTop = 0;
     requestAnimationFrame(() => { if (token === filmModalToken) overlay.classList.add('active'); });
     overlay.querySelector('.modal-close').focus({ preventScroll: true });
+
+    if (catalog) { showCatalogFilm(catalog, token); return; }
 
     let item = findItem(film);
     if (filmType) {
@@ -849,6 +937,7 @@ async function syncModal() {
     body.innerHTML = filmHtml(item);
     loadFilmBackdrop(item);
     fillSimilar(item);
+    if (item.tmdb_id && !item.publicCard) fillFilmMetadata(catalogKeyFor(item), token);
 
     if (!item.details) {
         loadDetails(item)
@@ -861,7 +950,7 @@ async function syncModal() {
                     review.textContent = item.details.review ? 'Изменить отзыв' : 'Написать отзыв';
                 }
             })
-            .catch(() => { if (token === filmModalToken) $('filmText').innerHTML = '<p class="muted">Не удалось загрузить описание.</p>'; });
+            .catch(() => { if (token === filmModalToken) $('filmText').innerHTML = '<p class="muted">Не удалось загрузить описание. <button type="button" class="btn-ghost" data-action="retry-film">Повторить</button></p>'; });
     }
 }
 
@@ -880,10 +969,11 @@ function publicFilmCollectionAction(item) {
     return '';
 }
 
-function filmHtml(item) {
+function filmHtml(item, catalog = null) {
     const id = escapeHtml(item.id);
     const saved = inWantList(item);
     const mine = !item.publicCard && isMine();
+    const local = !catalog || Boolean(findOwned(catalog)?.id);
     const tags = [
         `<span class="tag tag-type">${typeName(item.type)}</span>`,
         item.year ? `<span class="tag">${escapeHtml(item.year)}</span>` : '',
@@ -897,32 +987,38 @@ function filmHtml(item) {
         <div class="film-head">
             <h2 class="film-title" id="filmTitle">${escapeHtml(item.title)}</h2>
             <div class="film-tags">${tags}</div>
+            <div id="filmMetadata">${catalog?.vote != null ? `<p>TMDB ★ ${escapeHtml(catalog.vote)} из 10</p>` : ''}</div>
             <div class="film-actions">
                 ${item.trailer ? `<button type="button" class="btn-trailer" data-trailer="${escapeHtml(item.trailer)}">▶ Трейлер</button>` : ''}
-                ${mine ? `<button type="button" class="btn-ghost film-bookmark${saved ? ' is-saved' : ''}" data-watch-item="${id}" aria-pressed="${saved}">${BOOKMARK_ICON}${saved ? 'В списке' : 'Хочу посмотреть'}</button>` : ''}
+                ${mine && catalog ? `<button type="button" class="btn-ghost film-bookmark${saved ? ' is-saved' : ''}" data-catalog-watch aria-pressed="${saved}">${BOOKMARK_ICON}${saved ? 'В списке' : 'Хочу посмотреть'}</button>` : ''}
+                ${mine && !catalog ? `<button type="button" class="btn-ghost film-bookmark${saved ? ' is-saved' : ''}" data-watch-item="${id}" aria-pressed="${saved}">${BOOKMARK_ICON}${saved ? 'В списке' : 'Хочу посмотреть'}</button>` : ''}
                 ${item.publicCard ? publicFilmCollectionAction(item) : ''}
-                <button type="button" class="btn-ghost film-share" data-share="${id}" aria-label="Поделиться">
+                ${mine ? '<button type="button" class="btn-ghost" data-collection-add>В подборку</button>' : ''}
+                ${catalog && !item.trailer ? '<button type="button" class="btn-ghost" data-catalog-trailer hidden>▶ Трейлер</button>' : ''}
+                ${local && !item.personal_only ? `<button type="button" class="btn-ghost film-share" data-share="${id}" aria-label="Поделиться">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg><span>Поделиться</span>
-                </button>
-                ${mine ? `<a class="btn-ghost btn-icon" href="${editUrl(item)}" aria-label="Редактировать">✏️</a>` : ''}
+                </button>` : ''}
+                ${mine && local ? `<a class="btn-ghost btn-icon" href="${editUrl(item)}" aria-label="Редактировать">✏️</a>` : ''}
             </div>
             ${mine ? `<div class="film-rating">
-                <div class="film-rating-row"><strong>Ваша оценка</strong>
+                <div class="film-rating-row"><strong>${local && item.rating != null ? 'Просмотрено · ваша оценка' : 'Просмотрено'}</strong>
                     <button type="button" class="btn-ghost" data-toggle-rating aria-expanded="false" aria-controls="filmRatingChoices">${item.rating != null && item.rating !== '' ? `★ ${escapeHtml(item.rating)} из 10` : '☆ Оценить'}</button>
                 </div>
                 <div class="rate-row" id="filmRatingChoices" role="group" aria-label="Оценка от 1 до 10" hidden>
                     ${Array.from({ length: 10 }, (_, i) => i + 1).map(n =>
-                        `<button type="button" class="rate-btn" data-film-rating="${n}" aria-pressed="${Number(item.rating) === n}">${n}</button>`).join('')}
+                        `<button type="button" class="rate-btn" data-${catalog ? 'catalog' : 'film'}-rating="${n}" aria-pressed="${Number(item.rating) === n}">${n}</button>`).join('')}
                 </div>
             </div>` : ''}
         </div>
         <div class="film-text">
+            <section class="film-cast" id="filmCast" aria-label="В ролях" hidden></section>
             <div id="filmText">${item.details ? filmTextHtml(item.details) : '<p class="muted">Загрузка описания…</p>'}</div>
-            ${mine ? `<button class="btn-ghost film-review" type="button" ${item.details ? '' : 'disabled'} data-review-edit aria-expanded="false" aria-controls="filmReviewForm">${item.details?.review ? 'Изменить отзыв' : 'Написать отзыв'}</button>
+            ${mine && !catalog ? `<button class="btn-ghost film-review" type="button" ${item.details ? '' : 'disabled'} data-review-edit aria-expanded="false" aria-controls="filmReviewForm">${item.details?.review ? 'Изменить отзыв' : 'Написать отзыв'}</button>
                 <form class="film-review" id="filmReviewForm" hidden>
                     <textarea name="review" rows="4" aria-label="Ваш отзыв">${escapeHtml(item.details?.review || '')}</textarea>
                     <button class="btn-ghost" type="submit">Сохранить отзыв</button>
                 </form>` : ''}
+            ${mine && catalog ? '<button type="button" class="btn-ghost" data-catalog-review>Написать рецензию</button>' : ''}
             <section id="filmSimilar" class="film-similar" hidden></section>
         </div>`;
 }
@@ -957,7 +1053,7 @@ async function saveFilmPatch(item, patch, message, control, watchLink = false) {
     try {
         const token = await myToken();
         if (!token) throw new Error('Нужно войти заново');
-        const [row] = await api(`collection?select=${COLLECTION_RETURN_FIELDS}&id=eq.${encodeURIComponent(item.id)}&owner_id=eq.${encodeURIComponent(ownerId)}`, {
+        const [row] = await collectionItemRequest(`collection?id=eq.${encodeURIComponent(item.id)}&owner_id=eq.${encodeURIComponent(ownerId)}`, COLLECTION_RETURN_FIELDS, {
             method: 'PATCH', token, body: JSON.stringify(patch)
         });
         if (!row) throw new Error('Запись не найдена');
@@ -968,7 +1064,7 @@ async function saveFilmPatch(item, patch, message, control, watchLink = false) {
         }
         if (!Object.hasOwn(patch, 'review')) {
             onItemsChanged();
-            if (!control?.matches('[data-quick-watch]') && state.view !== 'discover' && !$('dcGrid')) renderView();
+            if (!control?.matches('[data-quick-watch]') && state.view !== 'discover') renderView();
             else if (control?.matches('[data-quick-watch]')) refreshCards(control.dataset.quickWatch);
             else if (item.tmdb_id) refreshCards(`${item.tmdb_type || (item.type === 'series' ? 'tv' : 'movie')}:${item.tmdb_id}`);
         }
@@ -977,6 +1073,7 @@ async function saveFilmPatch(item, patch, message, control, watchLink = false) {
             $('modalBody').innerHTML = filmHtml(item);
             loadFilmBackdrop(item);
             fillSimilar(item);
+            if (item.tmdb_id) fillFilmMetadata(catalogKeyFor(item), filmModalToken);
             $('modalContent').scrollTop = scroll;
             $('modalBody').querySelector(control?.matches('[data-film-rating]') ? '[data-toggle-rating]'
                 : control?.matches('[data-watch-item]') ? '[data-watch-item]' : '[data-review-edit]')?.focus({ preventScroll: true });
@@ -1100,11 +1197,13 @@ function toast(text, watchLink = false) {
 // ---------- Меню действий (долгое нажатие на карточку) ----------
 
 let sheetItem = null;
+let sheetTrigger = null;
 
 function openSheet(id) {
     const item = findItem(id);
     if (!item || !$('sheetOverlay').hidden) return;
     sheetItem = item;
+    sheetTrigger = document.activeElement;
     window.tgApp?.HapticFeedback?.impactOccurred('medium');
     const meta = [item.year, typeName(item.type), item.rating !== null && item.rating !== '' ? `★ ${item.rating}` : ''].filter(Boolean).join(' • ');
     $('sheetBody').innerHTML = `
@@ -1116,18 +1215,20 @@ function openSheet(id) {
             </div>
         </div>
         <div class="sheet-actions">
-            <button type="button" class="sheet-btn sheet-btn-primary" data-sheet-action="share">
+            ${!item.personal_only ? `<button type="button" class="sheet-btn sheet-btn-primary" data-sheet-action="share">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>Поделиться
             </button>
             <button type="button" class="sheet-btn" data-sheet-action="copy">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>Скопировать ссылку
             </button>
+            ` : ''}
             ${item.trailer ? `<button type="button" class="sheet-btn" data-sheet-action="trailer">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>Смотреть трейлер
             </button>` : ''}
             <button type="button" class="sheet-btn" data-sheet-action="open">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>Открыть карточку
             </button>
+            ${isMine() ? '<button type="button" class="sheet-btn" data-collection-add>Добавить в подборку</button>' : ''}
             ${isMine() ? `<button type="button" class="sheet-btn" data-sheet-action="edit">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>Редактировать
             </button>` : ''}
@@ -1145,9 +1246,14 @@ function closeSheet(instant = false) {
     if (overlay.hidden) return;
     overlay.classList.remove('active');
     notifyChange();
+    const trigger = sheetTrigger;
     const done = () => {
+        if (overlay.classList.contains('active')) return;
         overlay.hidden = true;
         if ($('modalOverlay').hidden && !trailerOpen()) unlockScroll();
+        if (trigger?.isConnected && !collectionDialogOpen() && !shareDialogOpen() && !trailerOpen()) {
+            trigger.focus({ preventScroll: true });
+        }
     };
     if (instant) done(); else setTimeout(done, 220);
 }
@@ -1172,8 +1278,8 @@ let suppressClick = false;
 document.addEventListener('pointerdown', (e) => {
     suppressClick = false;
     if (e.pointerType === 'mouse') return;
-    const el = e.target.closest('[data-item]');
-    if (!el || e.target.closest('[data-trailer], [data-sheet]')) return;
+    const el = e.target.closest('[data-item], [data-tkey]');
+    if (!el || e.target.closest('[data-trailer], [data-sheet], [data-dc-menu], [data-quick-watch]')) return;
     clearTimeout(press?.timer);
     el.classList.add('pressing');
     const rect = el.getBoundingClientRect();
@@ -1182,7 +1288,7 @@ document.addEventListener('pointerdown', (e) => {
         timer: setTimeout(() => {
             el.classList.remove('pressing');
             suppressClick = true;
-            openSheet(el.dataset.item);
+            openTileMenu(el);
             press = null;
         }, LONG_PRESS_MS)
     };
@@ -1207,11 +1313,11 @@ window.addEventListener('scroll', () => {
 }, { passive: true, capture: true });
 
 document.addEventListener('contextmenu', (e) => {
-    const el = e.target.closest('[data-item]');
+    const el = e.target.closest('[data-item], [data-tkey]');
     if (!el) return;
     e.preventDefault();
     cancelPress();
-    openSheet(el.dataset.item);
+    if ($('sheetOverlay').hidden) openTileMenu(el);
 });
 
 // ---------- Трейлер ----------
@@ -1271,7 +1377,7 @@ function unlockScroll() { document.documentElement.classList.remove('no-scroll')
 
 document.addEventListener('click', (e) => {
     // Клик, который завершает долгое нажатие, не должен открывать фильм
-    if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
+    if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopImmediatePropagation(); return; }
 
     const trailer = e.target.closest('[data-trailer]');
     if (trailer) { e.preventDefault(); openTrailer(trailer.dataset.trailer); return; }
@@ -1323,7 +1429,10 @@ document.addEventListener('click', (e) => {
     const share = e.target.closest('[data-share]');
     if (share) {
         const item = publicFilm || findItem(share.dataset.share);
-        if (item) openShareDialog(item);
+        if (item && !item.personal_only) {
+            if (share.closest('#sheetOverlay')) closeSheet(true);
+            openShareDialog(item);
+        }
         return;
     }
 
@@ -1351,6 +1460,8 @@ document.addEventListener('click', (e) => {
     switch (action.dataset.action) {
         case 'drawer': drawerOpen() ? closeDrawer() : openDrawer(); break;
         case 'close-drawer': closeDrawer(); break;
+        case 'retry-view': renderView(); break;
+        case 'retry-film': syncModal(); break;
         case 'close-film': closeFilm(); break;
         case 'close-trailer': closeTrailer(); break;
         case 'search': $('header').classList.add('search-open'); $('search').focus(); break;
@@ -1378,9 +1489,23 @@ $('trailerOverlay').addEventListener('click', (e) => { if (e.target === e.curren
 $('sheetOverlay').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSheet(); });
 
 document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (shareDialogOpen()) e.preventDefault();
-    goBack();
+    if (e.key === 'Escape') {
+        if (shareDialogOpen() || collectionDialogOpen()) e.preventDefault();
+        goBack();
+        return;
+    }
+    if (e.key !== 'Tab' || shareDialogOpen() || collectionDialogOpen()) return;
+    const window = trailerOpen() ? $('trailerOverlay') : sheetOpen() ? $('sheetOverlay')
+        : state.film || state.catalog ? $('modalOverlay') : null;
+    if (!window) return;
+    const focusable = [...window.querySelectorAll('button:not(:disabled), [href], textarea:not(:disabled), select:not(:disabled), iframe')]
+        .filter(control => control.getClientRects().length && !control.closest('[hidden]'));
+    const index = focusable.indexOf(document.activeElement);
+    const fromOutside = index < 0;
+    if (fromOutside || (e.shiftKey ? index === 0 : index === focusable.length - 1)) {
+        e.preventDefault();
+        focusable[e.shiftKey ? focusable.length - 1 : 0]?.focus();
+    }
 });
 
 let searchTimer;
@@ -1412,7 +1537,7 @@ window.addEventListener('resize', () => {
 async function init() {
     applyStartParam();
     let start = stateFromUrl();
-    state = { ...start, film: null };
+    state = { ...start, film: null, catalog: null };
 
     // В Telegram сразу показываем свою коллекцию по профилю с прошлого запуска,
     // а вход подтверждаем параллельно
@@ -1441,14 +1566,14 @@ async function init() {
         await switchCollection(targetHandle(start));
     } catch (err) {
         showLoadError(err);
-        if (start.filmType) {
+        if (start.filmType || start.catalog) {
             state = start;
             syncModal();
             notifyChange();
         }
         return;
     }
-    state = { ...start, film: null };
+    state = { ...start, film: null, catalog: null };
     renderView();
     applyState(start);
 
@@ -1460,7 +1585,7 @@ async function init() {
         if (changed) {
             $('contentGrid').dataset.ready = '';
             applyState({ ...state });
-            if (publicFilm) syncModal();
+            if (publicFilm || state.catalog) syncModal();
         }
         else if (state.view === 'account') renderView();
     });

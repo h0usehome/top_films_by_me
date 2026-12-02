@@ -4,11 +4,12 @@
 
 const TMDB_PROXY = `${SUPABASE_URL}/functions/v1/tmdb`;
 
-async function tmdbProxy(body) {
+async function tmdbProxy(body, signal) {
     let res;
     try {
         res = await fetch(TMDB_PROXY, {
             method: 'POST',
+            signal,
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body)
         });
@@ -20,8 +21,8 @@ async function tmdbProxy(body) {
     return data;
 }
 
-function tmdbGet(path, params) {
-    return tmdbProxy({ action: 'get', path, params });
+function tmdbGet(path, params, signal) {
+    return tmdbProxy({ action: 'get', path, params }, signal);
 }
 
 async function tmdbSearchMulti(title, language) {
@@ -100,7 +101,8 @@ function formatRuntime(minutes) {
 // Всё, что нужно карточке: жанры, описание, режиссёр, актёры, страна, длительность, трейлер
 async function tmdbDetails(id, mediaType) {
     const [ru, en] = await Promise.all([
-        tmdbGet(`${mediaType}/${id}`, { language: 'ru-RU', append_to_response: 'credits,videos' }),
+        tmdbGet(`${mediaType}/${id}`, { language: 'ru-RU',
+            append_to_response: mediaType === 'tv' ? 'aggregate_credits,credits,videos,alternative_titles' : 'credits,videos,alternative_titles' }),
         tmdbGet(`${mediaType}/${id}`, { language: 'en-US', append_to_response: 'videos' }).catch(() => null)
     ]);
 
@@ -117,7 +119,12 @@ async function tmdbDetails(id, mediaType) {
     const directors = mediaType === 'tv'
         ? (ru.created_by || []).map(p => p.name)
         : crew.filter(c => c.job === 'Director').map(c => c.name);
-    const cast = (ru.credits?.cast || []).slice(0, 5).map(c => c.name);
+    const actors = (ru.aggregate_credits?.cast || ru.credits?.cast || []).slice(0, 12);
+    const creators = (ru.created_by || []).map(({ id, name }) => ({ id, name, role: 'creator' }));
+    const directorsWithIds = (ru.aggregate_credits?.crew || crew)
+        .filter(person => person.job === 'Director' || person.jobs?.some(job => job.job === 'Director'))
+        .slice(0, 8).map(({ id, name }) => ({ id, name, role: 'director' }));
+    const cast = actors.slice(0, 5).map(c => c.name);
     // TMDB отдаёт названия стран по-английски — переводим по коду
     const regionNames = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'], { type: 'region' }) : null;
     const countries = (ru.production_countries?.length ? ru.production_countries : (ru.origin_country || []))
@@ -136,6 +143,18 @@ async function tmdbDetails(id, mediaType) {
         type: animation ? 'cartoons' : mediaType === 'tv' ? 'series' : 'movies',
         title: ru.title || ru.name,
         originalTitle: ru.original_title || ru.original_name,
+        englishTitle: en?.title || en?.name,
+        alternativeTitles: (ru.alternative_titles?.titles || ru.alternative_titles?.results || []).map(title => title.title),
+        directorCredits: directorsWithIds,
+        creators,
+        actorCredits: actors.map(person => ({
+            id: person.id,
+            name: person.name,
+            role: 'actor',
+            portrait: person.profile_path,
+            character: person.character || person.roles?.[0]?.character || ''
+        })),
+        vote: ru.vote_count > 0 ? Math.round(ru.vote_average * 10) / 10 : null,
         year: (ru.release_date || ru.first_air_date || '').slice(0, 4),
         poster: ru.poster_path ? `https://image.tmdb.org/t/p/w500${ru.poster_path}` : '',
         genres: [...genres],
