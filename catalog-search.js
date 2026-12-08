@@ -1,5 +1,16 @@
 const SEARCH_LOCALES = ['ru-RU', 'en-US'];
 const SEARCH_HISTORY_LIMIT = 15;
+const SEARCH_PAGE_TARGET = 20;
+const SEARCH_SOURCE_PAGE_LIMIT = 5;
+const SEARCH_METADATA_LIMIT = 350;
+// TMDB TV genres: News, Reality, Talk.
+const TV_PROGRAM_GENRES = [10763, 10764, 10767];
+const TV_PROGRAM_TYPES = new Set(['talk show', 'interview', 'reality', 'reality show', 'news',
+    'variety', 'variety show', 'game show', 'awards show']);
+const AWARDS_KEYWORDS = new Set(['awards show', 'award show', 'award ceremony', 'awards ceremony']);
+const TV_PROGRAM_KEYWORDS = new Set(['talk show', 'celebrity interview', 'game show', 'talent show',
+    'reality competition', 'reality show', 'variety show', 'news program', 'news magazine', 'sketch comedy']);
+const searchMetadata = new Map();
 const searchViews = new Map();
 const personCredits = new Map();
 const searchNames = new Map();
@@ -46,8 +57,8 @@ const searchTopics = [
     ['vampire', /вампир\p{L}*|vampires?/giu]
 ];
 const searchPersonAliases = [
-    ['Tom Cruise', 'actor', /том(?:ом|а|у)? круз(?:ом|а|у)?/giu],
-    ['Christopher Nolan', 'director', /(?:кристофер(?:ом|а|у)? )?нолан(?:ом|а|у)?|(?:christopher )?nolan/giu]
+    [500, 'Том Круз', 'actor', /том(?:ом|а|у)? круз(?:ом|а|у)?|tom cruise/giu],
+    [525, 'Кристофер Нолан', 'director', /(?:кристофер(?:ом|а|у)? )?нолан(?:ом|а|у)?|(?:christopher )?nolan/giu]
 ];
 const searchCategories = [
     ['genre', 'Жанры'], ['actor', 'Актёры'], ['director', 'Режиссёры'],
@@ -113,8 +124,8 @@ function parseCatalogQuery(query) {
     for (const [id, label, movie, tv, pattern] of searchGenres) rest = popSearchPhrase(rest, pattern, () => add(makeChip('genre', id, label)));
     for (const [id, label, pattern] of searchCountries) rest = popSearchPhrase(rest, pattern, () => add(makeChip('country', id, label)));
     const people = [];
-    for (const [name, role, pattern] of searchPersonAliases) {
-        rest = popSearchPhrase(rest, pattern, () => people.push({ name, role }));
+    for (const [id, name, role, pattern] of searchPersonAliases) {
+        rest = popSearchPhrase(rest, pattern, () => people.push({ id, name, role }));
     }
     const role = /(?:^|\s)(?:режиссер\p{L}*|director)(?:\s|$)/iu.test(rest) ? 'director'
         : /(?:^|\s)(?:актер\p{L}*|актрис\p{L}*|actor|actress)(?:\s|$)/iu.test(rest) ? 'actor' : null;
@@ -133,14 +144,16 @@ function rawTitles(item) {
 
 function searchResultType(raw, type) {
     if (!['movie', 'tv'].includes(raw.media_type) || raw.adult || !rawTitles(raw).length) return false;
-    const animation = (raw.genre_ids || []).includes(16);
+    const genres = raw.genre_ids || [];
+    if (raw.media_type === 'tv' && !genres.includes(99) && TV_PROGRAM_GENRES.some(genre => genres.includes(genre))) return false;
+    const animation = genres.includes(16);
     return type === 'all' || (type === 'animation' ? animation : raw.media_type === type && !animation);
 }
 
 function dedupeSearch(items) {
     const used = new Set();
     return items.filter(item => {
-        const key = `${item.media_type}:${item.id}`;
+        const key = searchMediaKey(item);
         if (used.has(key)) return false;
         used.add(key);
         return true;
@@ -151,9 +164,13 @@ async function batchSearch(requests, signal) {
     const results = [];
     for (let index = 0; index < requests.length; index += 12) {
         const chunk = requests.slice(index, index + 12);
-        results.push(...await tmdbBatch(chunk, signal));
+        const data = await tmdbBatch(chunk, signal).catch(error => {
+            if (signal.aborted) throw error;
+            return [];
+        });
+        results.push(...chunk.map((_, index) => data[index]));
     }
-    const incomplete = results.length !== requests.length || results.some(item => !item || item.error);
+    const incomplete = results.some(item => !item || item.error);
     if (incomplete && !results.some(item => item && !item.error)) throw new Error('Каталог недоступен');
     return { results, incomplete };
 }
@@ -168,20 +185,79 @@ async function multiSearch(q, page, signal) {
     };
 }
 
-async function exactAliases(raw, query, signal) {
-    if (!raw.length) return { exact: [], incomplete: false };
-    const choices = dedupeSearch(raw).slice(0, 6);
-    const { results, incomplete } = await batchSearch(choices.map(item => ({
-        path: `${item.media_type}/${item.id}`, params: { language: 'ru-RU', append_to_response: 'alternative_titles' }
-    })), signal).catch(error => {
-        if (signal.aborted) throw error;
-        return { results: [], incomplete: true };
+function searchMediaKey(item) {
+    return `${item.media_type}:${item.id}`;
+}
+
+function localizedSearchTitle(data, mediaType) {
+    const name = mediaType === 'tv' ? 'name' : 'title';
+    const translations = data.translations.translations
+        .filter(entry => entry.iso_639_1 === 'ru' && entry.data?.[name]?.trim());
+    const translation = translations.find(entry => entry.iso_3166_1 === 'RU') || translations[0];
+    if (translation) return translation.data[name].trim();
+    return data.original_language === 'ru' ? (data[`original_${name}`] || data[name] || '').trim() : '';
+}
+
+function isSearchProgram(mediaType, data, keywords) {
+    const type = normalizeSearch(data.type);
+    const genres = (data.genres || []).map(genre => genre.id);
+    const topics = keywords.map(keyword => normalizeSearch(keyword.name));
+    if (mediaType === 'tv' && TV_PROGRAM_TYPES.has(type)) return true;
+    // Aired specials can be listed as movies, including standalone interviews.
+    if (mediaType === 'movie' && genres.includes(10770) && (topics.includes('interview')
+        || topics.some(topic => AWARDS_KEYWORDS.has(topic) || TV_PROGRAM_KEYWORDS.has(topic)))) return true;
+    if (type === 'documentary' || genres.includes(99)) return false;
+    if (topics.some(topic => AWARDS_KEYWORDS.has(topic))) return true;
+    return mediaType === 'tv' && (TV_PROGRAM_GENRES.some(genre => genres.includes(genre))
+        || topics.some(topic => TV_PROGRAM_KEYWORDS.has(topic)));
+}
+
+async function readSearchMetadata(raw, signal) {
+    const missing = dedupeSearch(raw).filter(item => !searchMetadata.has(searchMediaKey(item)));
+    if (!missing.length) return false;
+    const response = await batchSearch(missing.map(item => ({
+        path: `${item.media_type}/${item.id}`,
+        params: { language: 'ru-RU', append_to_response: 'translations,keywords,alternative_titles' }
+    })), signal);
+    let incomplete = response.incomplete;
+    missing.forEach((item, index) => {
+        const data = response.results[index];
+        const keywords = data?.keywords?.keywords || data?.keywords?.results;
+        if (!Array.isArray(data?.translations?.translations) || !Array.isArray(keywords)) {
+            incomplete = true;
+            return;
+        }
+        const key = searchMediaKey(item);
+        if (searchMetadata.size >= SEARCH_METADATA_LIMIT) searchMetadata.delete(searchMetadata.keys().next().value);
+        searchMetadata.set(key, {
+            title: isSearchProgram(item.media_type, data, keywords) ? '' : localizedSearchTitle(data, item.media_type),
+            aliases: (data.alternative_titles?.titles || data.alternative_titles?.results || []).map(entry => entry.title),
+            countries: data.origin_country?.length ? data.origin_country : (data.production_countries || []).map(country => country.iso_3166_1),
+            runtime: data.runtime,
+            keywords: keywords.map(keyword => keyword.id)
+        });
     });
-    const exact = choices.filter((item, index) => {
-        const names = results[index]?.alternative_titles;
-        return (names?.titles || names?.results || []).some(entry => titleText(entry.title) === query);
+    return incomplete;
+}
+
+async function exactSearchTitles(raw, query, signal) {
+    const titles = dedupeSearch(raw);
+    const direct = titles.filter(item => rawTitles(item).some(title => titleText(title) === query));
+    const choices = dedupeSearch([...direct, ...titles.slice(0, 6)]);
+    const incomplete = await readSearchMetadata(choices, signal).catch(error => {
+        if (signal.aborted) throw error;
+        return true;
+    });
+    const exact = choices.filter(item => {
+        const details = searchMetadata.get(searchMediaKey(item));
+        return details?.title && (direct.includes(item)
+            || [details.title, ...details.aliases].some(title => titleText(title) === query));
     });
     return { exact, incomplete };
+}
+
+function withSearchTitle(item, title) {
+    return item.media_type === 'tv' ? { ...item, name: title } : { ...item, title };
 }
 
 function personRole(item) {
@@ -213,13 +289,8 @@ async function resolveSearchIntent(view, signal) {
     const result = await multiSearch(query, 1, signal);
     const titles = result.items.filter(item => searchResultType(item, 'all'));
     const normalized = titleText(query);
-    let exact = dedupeSearch(titles.filter(item => rawTitles(item).some(title => titleText(title) === normalized)));
-    let incomplete = result.incomplete;
-    if (!exact.length) {
-        const aliases = await exactAliases(titles, normalized, signal);
-        exact = aliases.exact;
-        incomplete ||= aliases.incomplete;
-    }
+    const { exact, incomplete: titleMetadataIncomplete } = await exactSearchTitles(titles, normalized, signal);
+    const incomplete = result.incomplete || titleMetadataIncomplete;
     if (exact.length) return { exact, found: [], people: [], titleResult: result, incomplete };
 
     const parsed = parseCatalogQuery(query);
@@ -228,6 +299,11 @@ async function resolveSearchIntent(view, signal) {
     let verifiedPerson = false;
     for (const entry of parsed.people) {
         if (view.manual.some(chip => ['actor', 'director', 'creator'].includes(chip.kind))) break;
+        if (entry.id) {
+            found.push(personChip(entry, entry.role));
+            verifiedPerson = true;
+            continue;
+        }
         const matches = await findSearchPeople(entry.name, signal, entry.name === query ? result.items : []);
         const name = titleText(entry.name);
         const allExact = matches.filter(person => [person.name, person.original_name].filter(Boolean).some(value => titleText(value) === name));
@@ -333,11 +409,12 @@ async function exactSearchPeople(raw, filters, signal) {
     return raw.filter(item => checked.every(group => group.has(`${item.media_type}:${item.id}`)));
 }
 
-async function filmographySearch(filters, page, signal) {
+async function filmographySearch(filters, searchType, media, page, signal) {
     const credits = await Promise.all(filters.people.map(chip => creditsFor(chip, signal)));
     const filmographies = credits.map((entry, index) => castOrCrew(entry, filters.people[index].kind));
     const keys = filmographies.slice(1).map(entries => new Set(entries.map(item => `${item.media_type}:${item.id}`)));
-    const matches = dedupeSearch(filmographies[0]).filter(item => keys.every(group => group.has(`${item.media_type}:${item.id}`)));
+    const matches = dedupeSearch(filmographies[0]).filter(item => searchResultType(item, searchType)
+        && filterResultFields(item, filters, media) && keys.every(group => group.has(searchMediaKey(item))));
     matches.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
     return { raw: matches.slice((page - 1) * 24, page * 24), more: matches.length > page * 24 };
 }
@@ -354,36 +431,29 @@ function filterResultFields(item, filters, media) {
 }
 
 async function verifyResults(raw, filters, signal) {
-    const needsDetails = filters.countries.length || filters.terms.length || Number.isFinite(filters.runtime);
-    if (!needsDetails || !raw.length) return { items: raw, incomplete: false };
-    const response = await batchSearch(raw.map(item => ({
-        path: `${item.media_type}/${item.id}`, params: { language: 'ru-RU', ...(filters.terms.length ? { append_to_response: 'keywords' } : {}) }
-    })), signal);
+    const incomplete = await readSearchMetadata(raw, signal);
     let missingDetails = false;
-    const items = raw.filter((item, index) => {
-        const data = response.results[index];
-        if (!data || data.error) return false;
+    const items = [];
+    for (const item of raw) {
+        const details = searchMetadata.get(searchMediaKey(item));
+        if (!details?.title) continue;
         if (filters.countries.length) {
-            const countries = data.origin_country?.length ? data.origin_country : (data.production_countries || []).map(country => country.iso_3166_1);
-            if (!countries.length) missingDetails = true;
-            if (!filters.countries.some(country => countries.includes(country))) return false;
+            if (!details.countries.length) missingDetails = true;
+            if (!filters.countries.some(country => details.countries.includes(country))) continue;
         }
         if (Number.isFinite(filters.runtime)) {
-            if (!(data.runtime > 0)) { missingDetails = true; return false; }
-            if (data.runtime > filters.runtime) return false;
+            if (!(details.runtime > 0)) { missingDetails = true; continue; }
+            if (details.runtime > filters.runtime) continue;
         }
-        if (filters.terms.length && !data.keywords) missingDetails = true;
-        const keywords = new Set((data.keywords?.keywords || data.keywords?.results || []).map(keyword => keyword.id));
-        return filters.terms.every(group => group.some(id => keywords.has(id)));
-    });
-    return { items, incomplete: response.incomplete, missingDetails };
+        if (filters.terms.every(group => group.some(id => details.keywords.includes(id)))) {
+            items.push(withSearchTitle(item, details.title));
+        }
+    }
+    return { items, incomplete, missingDetails };
 }
 
-async function requestSearchPage(view, page, signal) {
+async function requestSearchPage(view, filters, media, chipCount, page, signal) {
     const intent = view.intent;
-    const chips = filtersFor(view);
-    const filters = await collectSearchFilters(chips, signal);
-    const media = allowedSearchMedia(view.type, filters);
     if (!media.length || filters.unmatchedTopic) return { items: [], more: false };
     let raw, more, incomplete = false;
     if (intent?.exact?.length) {
@@ -392,12 +462,12 @@ async function requestSearchPage(view, page, signal) {
         more = false;
         incomplete = intent.incomplete;
     } else if (filters.people.length && !intent?.unresolved && !intent?.unsupported) {
-        ({ raw, more } = await filmographySearch(filters, page, signal));
-    } else if (view.submitted && (!chips.length || intent?.unresolved || intent?.unsupported)) {
+        ({ raw, more } = await filmographySearch(filters, view.type, media, page, signal));
+    } else if (view.submitted && (!chipCount || intent?.unresolved || intent?.unsupported)) {
         const source = page === 1 && intent?.titleResult ? intent.titleResult : await multiSearch(view.submitted, page, signal);
         raw = source.items;
         more = source.more;
-        incomplete = source.incomplete || intent?.incomplete;
+        incomplete = source.incomplete;
     } else {
         const response = await batchSearch(media.map(mt => ({
             path: `discover/${mt}`, params: discoverSearchParams(mt, view, filters, page)
@@ -411,6 +481,36 @@ async function requestSearchPage(view, page, signal) {
     return { items: verified.items.map(item => tmdbItem(item, item.media_type)), more, incomplete: incomplete || verified.incomplete, missingDetails: verified.missingDetails };
 }
 
+async function collectSearchPages(view, startPage, signal) {
+    const chips = filtersFor(view);
+    const filters = await collectSearchFilters(chips, signal);
+    const media = allowedSearchMedia(view.type, filters);
+    const items = new Map(view.results.map(item => [item.key, item]));
+    const initialSize = items.size;
+    let nextPage = startPage;
+    let more = false;
+    let incomplete = false;
+    let missingDetails = startPage > 1 && view.missingDetails;
+    for (let scanned = 0; scanned < SEARCH_SOURCE_PAGE_LIMIT; scanned++) {
+        let result;
+        try {
+            result = await requestSearchPage(view, filters, media, chips.length, nextPage, signal);
+        } catch (error) {
+            if (signal.aborted || scanned === 0) throw error;
+            incomplete = true;
+            break;
+        }
+        for (const item of result.items) if (!items.has(item.key)) items.set(item.key, item);
+        more = result.more;
+        incomplete = result.incomplete;
+        missingDetails ||= result.missingDetails;
+        if (incomplete) break;
+        nextPage++;
+        if (!more || items.size - initialSize >= SEARCH_PAGE_TARGET) break;
+    }
+    return { items: [...items.values()], nextPage, more, incomplete, missingDetails };
+}
+
 function searchRegionCurrent(view, region) {
     return region.isConnected && state.view === 'discover' && view.key === catalogSearchView().key;
 }
@@ -420,7 +520,6 @@ async function executeCatalogSearch(view, region, { append = false, retry = fals
     const controller = new AbortController();
     view.controller = controller;
     const current = () => view.controller === controller && searchRegionCurrent(view, region);
-    const page = append ? view.nextPage : 1;
     if (!append && !retry) {
         view.results = [];
         view.nextPage = 1;
@@ -430,18 +529,18 @@ async function executeCatalogSearch(view, region, { append = false, retry = fals
     view.error = false;
     paintSearchResults(view, region);
     try {
-        if ((!view.intent || retry && view.intent.incomplete) && view.submitted) {
+        const restart = retry && view.intent?.incomplete;
+        if ((!view.intent || restart) && view.submitted) {
             const intent = await resolveSearchIntent(view, controller.signal);
             if (!current()) return;
             view.intent = intent;
             view.found = intent.found;
         }
-        const result = await requestSearchPage(view, page, controller.signal);
+        const source = restart ? { ...view, results: [] } : view;
+        const result = await collectSearchPages(source, restart ? 1 : view.nextPage, controller.signal);
         if (!current()) return;
-        const seen = new Map((append ? view.results : []).map(item => [item.key, item]));
-        result.items.forEach(item => seen.set(item.key, item));
-        view.results = [...seen.values()];
-        view.nextPage = result.incomplete ? page : page + 1;
+        view.results = result.items;
+        view.nextPage = result.nextPage;
         view.more = result.more;
         view.completed = true;
         view.partial = result.incomplete;
@@ -560,7 +659,17 @@ function renderCatalogSearch() {
             try {
                 const data = await tmdbGet('search/multi', { query: view.q.trim(), language: 'ru-RU', include_adult: false }, controller.signal);
                 if (controller.signal.aborted || !searchRegionCurrent(view, region)) return;
-                const rows = (data.results || []).filter(item => !item.adult && ['movie','tv','person'].includes(item.media_type)).slice(0, 6);
+                const candidates = (data.results || []).filter(item => !item.adult
+                    && (item.media_type === 'person' || searchResultType(item, 'all'))).slice(0, 12);
+                await readSearchMetadata(candidates.filter(item => item.media_type !== 'person'), controller.signal).catch(error => {
+                    if (controller.signal.aborted) throw error;
+                });
+                if (controller.signal.aborted || !searchRegionCurrent(view, region)) return;
+                const rows = candidates.flatMap(item => {
+                    if (item.media_type === 'person') return [item];
+                    const title = searchMetadata.get(searchMediaKey(item))?.title;
+                    return title ? [withSearchTitle(item, title)] : [];
+                }).slice(0, 6);
                 const labels = { movie: 'Фильм', tv: 'Сериал', person: 'Персона' };
                 suggestions.innerHTML = rows.map(item => searchOption(
                     `data-suggestion="${escapeHtml(`${item.media_type}:${item.id}`)}"`,
